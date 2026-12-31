@@ -255,6 +255,8 @@ static void testLegacy(const fs::path& tmp) {
     check(!c.found && c.filesMoved == 0 && readFile(clean / "listening.json") == "plays", "no Spotify: nothing changes");
 }
 
+int testSpotifyLogin();
+
 int main() {
     st::testenv::utf8Console();
     const fs::path tmp = st::testenv::tempDir() / ("shadetube-spotifyexport-" + std::to_string(st::testenv::pid()));
@@ -263,6 +265,7 @@ int main() {
     fs::create_directories(tmp);
     st::testenv::setEnv("SHADETUBE_DATA_DIR", tmp / "data");
 
+    g_failures += testSpotifyLogin();
     testParse();
     testLocalSong();
     testRead(tmp);

@@ -1,7 +1,6 @@
 #include "app/App.h"
 #include "app/ArchiveSync.h"
 #include "app/GenreLookup.h"
-#include "app/CacheModel.h"
 #include "audio/FileIo.h"
 #include "app/MaxCheck.h"
 #include "app/MaxTracks.h"
@@ -193,8 +192,6 @@ App::App(LaunchOptions options) : options_(std::move(options)) {
     const bool custom = folder.is_absolute() && folder.lexically_normal() != defaultFolder.lexically_normal();
     audioCache_ = std::make_unique<player::AudioCache>(custom ? folder : defaultFolder, custom);
     audioCache_->setLimitMb(storage.audioCacheMb);
-    if (!storage.audioCacheModel.empty())
-        audioCache_->enrich = [model = storage.audioCacheModel](player::SongTags& tags) { cachemodel::fill(model, tags); };
     background(Priority::Low, [cache = audioCache_.get()] { cache->load(); });
     player_ = std::make_unique<player::Player>(*matcher_);
     player_->setCache(audioCache_.get());
@@ -889,11 +886,7 @@ void App::showShell() {
     if (legacySpotify_ && options_.screenshotAfterMs <= 0)
         Dispatcher::post([this] {
             if (!window_) return;
-            if constexpr (spotify_export::kCanImport)
-                ui::Toasts::show(window_.get(), tr(L"Spotify girişi artık yok. Kitaplığını Spotify'ın veri dosyasıyla getirebilirsin."),
-                                 ui::ToastKind::Info, tr(L"İçe aktar"), [] { spotify_export::openImport(); });
-            else
-                ui::Toasts::show(window_.get(), tr(L"Spotify girişi artık yok."), ui::ToastKind::Info);
+            ui::Toasts::show(window_.get(), tr(L"Spotify için Ayarlar → Katalog bölümünden tekrar giriş yap."), ui::ToastKind::Info);
         });
     if (!options_.download.empty()) {
         catalog::Track t;

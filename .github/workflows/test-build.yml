@@ -1,0 +1,249 @@
+name: Test Build
+on:
+  workflow_dispatch:
+    inputs:
+      deb_2604:
+        description: DEB Ubuntu 26.04
+        type: boolean
+        default: true
+      deb_2404:
+        description: DEB Ubuntu 24.04
+        type: boolean
+        default: false
+      appimage:
+        description: AppImage
+        type: boolean
+        default: false
+      flatpak:
+        description: Flatpak
+        type: boolean
+        default: false
+      android:
+        description: Android APK (arm64, test signature)
+        type: boolean
+        default: true
+      tests:
+        description: Run Linux tests (Ubuntu 24.04 and 26.04)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Independent jobs let a single package start without waiting for any test suite.
+env:
+  # Build dependencies (docs/DEVELOPMENT.md 1, Linux). Same list for Ubuntu 24.04 and 26.04. The audio headers are
+  # miniaudio's two backends (external/miniaudio: PulseAudio, ALSA; their libraries are loaded at run time).
+  APT_DEPS: >-
+    build-essential cmake ninja-build pkg-config file dpkg-dev fakeroot
+    libgtk-4-dev libwebkitgtk-6.0-dev libsecret-1-dev
+    libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev
+    libcurl4-openssl-dev libssl-dev zlib1g-dev libicu-dev
+    libwebp-dev libjpeg-turbo8-dev libpng-dev librsvg2-dev
+    libfontconfig-dev libfreetype-dev libharfbuzz-dev
+    libpulse-dev libasound2-dev
+
+jobs:
+  deb-2604:
+    name: DEB (Ubuntu 26.04)
+    if: inputs.deb_2604
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: Dependencies
+        run: |
+          apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $APT_DEPS ca-certificates git
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Package
+        run: tools/package-linux.sh --deb --jobs "$(nproc)" --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shadetube-linux-ubuntu26.04
+          path: dist/*
+          if-no-files-found: error
+
+  deb-2404:
+    name: DEB (Ubuntu 24.04)
+    if: inputs.deb_2404
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          sudo apt-get install -y -q --no-install-recommends $APT_DEPS
+      - name: Package
+        run: tools/package-linux.sh --deb --jobs "$(nproc)" --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shadetube-linux-ubuntu24.04
+          path: dist/*
+          if-no-files-found: error
+
+  appimage:
+    name: AppImage
+    if: inputs.appimage
+    timeout-minutes: 150
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          sudo apt-get install -y -q --no-install-recommends $APT_DEPS nasm gnupg curl patchelf desktop-file-utils
+      - name: Package
+        run: tools/package-linux.sh --appimage --jobs "$(nproc)" --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shadetube-linux-appimage
+          path: dist/*
+          if-no-files-found: error
+
+  flatpak:
+    name: Flatpak (GNOME 51)
+    if: inputs.flatpak
+    timeout-minutes: 150
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: flatpak-builder and the GNOME SDK
+        run: |
+          sudo apt-get update -q
+          # librsvg2-common: gdk-pixbuf's SVG loader, which the host's appstreamcli compose needs for the icon
+          sudo apt-get install -y -q --no-install-recommends flatpak flatpak-builder elfutils ccache librsvg2-common
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.gnome.Platform//51 org.gnome.Sdk//51
+      - name: Bundle
+        run: tools/package-linux.sh --flatpak --jobs "$(nproc)" --out dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shadetube-linux-flatpak
+          path: dist/*
+          if-no-files-found: error
+
+  android:
+    name: Android APK (arm64-v8a)
+    if: inputs.android
+    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 27.2.12479018
+      # vcpkg's ports at this commit build the libraries (android/vcpkg.json); a new commit rebuilds them (~1 h).
+      VCPKG_COMMIT: e847a87ca2cf996c461f2c9d58f7ed0c53872649
+      # Host tools the vcpkg ports run (autotools, meson's python, gperf, bison / flex, nasm).
+      APT_DEPS: >-
+        build-essential cmake ninja-build pkg-config nasm autoconf autoconf-archive automake libtool
+        bison flex gperf python3-venv zip unzip curl
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          sudo apt-get install -y -q --no-install-recommends $APT_DEPS
+      - name: NDK, platform, build tools
+        run: |
+          # (`yes` ends on SIGPIPE when sdkmanager stops reading: not a failure under bash -e -o pipefail)
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$NDK_VERSION" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: vcpkg
+        run: |
+          git clone -q https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" checkout -q "$VCPKG_COMMIT"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+      # The libraries take ~1 h to build: kept between runs, rebuilt when the list, the triplet, vcpkg or the NDK change.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: build/android/vcpkg
+          key: android-deps-${{ env.VCPKG_COMMIT }}-${{ env.NDK_VERSION }}-${{ hashFiles('android/vcpkg.json', 'android/triplets/**') }}
+      - name: Libraries (vcpkg)
+        run: tools/build-android.sh deps Release
+      - name: libshadetube.so
+        run: tools/build-android.sh lib Release
+      - name: Build APK with a temporary debug key
+        run: tools/build-android.sh apk Release
+      - name: Prepare artifact
+        run: |
+          mkdir dist
+          mv build/android/ShadeTube-release.apk dist/ShadeTube-test-arm64.apk
+          (cd dist && sha256sum ShadeTube-test-arm64.apk > ShadeTube-test-arm64.apk.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shadetube-android
+          path: dist/*
+          if-no-files-found: error
+
+  tests-2404:
+    name: Tests (Ubuntu 24.04)
+    if: inputs.tests
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          sudo apt-get install -y -q --no-install-recommends $APT_DEPS \
+            xvfb xauth dbus-x11 fonts-noto-core desktop-file-utils appstream
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build/ci -j "$(nproc)"
+      - name: Tests (tests/CMakeLists.txt, _linux_tests)
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- tools/run-linux-tests.sh build/ci
+      - name: Desktop file and AppStream metadata
+        run: |
+          desktop-file-validate packaging/linux/io.github.shadesofdeath.ShadeTube.desktop
+          appstreamcli validate --no-net packaging/linux/io.github.shadesofdeath.ShadeTube.metainfo.xml
+      - name: Install rules
+        run: |
+          DESTDIR="$RUNNER_TEMP/stage" cmake --install build/ci --prefix /usr
+          find "$RUNNER_TEMP/stage" -type f | sort
+
+  tests-2604:
+    name: Tests (Ubuntu 26.04)
+    if: inputs.tests
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: Dependencies
+        run: |
+          apt-get update -q
+          # shellcheck disable=SC2086  # APT_DEPS is a list of words
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $APT_DEPS ca-certificates git \
+            xvfb xauth dbus-daemon fonts-noto-core
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Build and test as a normal user
+        run: |
+          useradd -m tester
+          runuser -u tester -- bash -e <<'TESTS'
+            cp -R . "$HOME/source"
+            cd "$HOME/source"
+            cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Debug
+            cmake --build build/ci -j "$(nproc)"
+            xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- tools/run-linux-tests.sh build/ci
+          TESTS

@@ -33,6 +33,7 @@ std::string normalizePairingCode(std::string_view typed);
 // "7KQ2M9XD" -> "7KQ2-M9XD" (how the app shows it).
 std::string formatPairingCode(std::string_view code);
 std::string base64Url(const uint8_t* data, size_t size);
+std::string sha256Base64Url(std::string_view data);
 std::string sha256Hex(std::string_view data);
 // Compares without an early exit (the time depends only on the lengths).
 bool constantTimeEquals(std::string_view a, std::string_view b);

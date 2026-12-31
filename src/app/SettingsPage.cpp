@@ -2,7 +2,6 @@
 #include "app/Bpm.h"
 #include "app/ArchiveSync.h"
 #include "player/Archive.h"
-#include "app/CacheModel.h"
 #include "audio/FileIo.h"
 #include "app/Accounts.h"
 #include "app/Commands.h"
@@ -18,6 +17,7 @@
 #endif
 #include "app/Source.h"
 #include "app/SpotifyExport.h"
+#include "app/SpotifyLogin.h"
 #include "app/SystemOpen.h"
 #include "core/CrashHandler.h"
 #include "core/I18n.h"
@@ -129,6 +129,10 @@ std::wstring devEnv(const wchar_t* name) {
 
 class SettingsPage : public ScrollPage {
 public:
+    ~SettingsPage() override {
+        if (spotifyTask_) spotifyTask_->cancel();
+    }
+
     // `route`: the id of a card to open scrolled to (kCardIds: "appearance", "keyboard"...), e.g. the start route
     // "settings:appearance".
     explicit SettingsPage(std::string route = {}) : route_(std::move(route)) {
@@ -306,6 +310,7 @@ private:
                 Settings::get().markDirty();
                 source::applyOpenCatalog();
             };
+            buildSpotifyRows(c);
             // Spotify's own data export (app/SpotifyExport): liked songs, playlists, albums and artists as local ones.
             if (spotify_export::kCanImport) {
                 auto* imp = c->add<SettingRow>(
@@ -611,7 +616,7 @@ private:
         buildRemoteSection(c, rebuilder());
 #endif
 
-        c = card("archive", "wifi", tr(L"Ev sunucusu"), L"ShadeTube Server · music.a-net.one");
+        c = card("archive", "wifi", tr(L"Ev sunucusu"), L"ShadeTube Server");
         buildArchiveRows(c);
 
         c = card("jam", "users", tr(L"Birlikte dinle"), tr(L"Görünen ad, MQTT sunucusu, gizlilik"));
@@ -633,6 +638,81 @@ private:
     }
 
     // Code input and session management. Credentials are kept outside Settings.
+    std::shared_ptr<YoutubeExplode::CancellationTokenSource> spotifyTask_;
+    bool spotifySigningIn_ = false;
+
+    void startSpotify(spotify::Action action, std::string client = {}) {
+        if (spotifyTask_) return;
+        spotifySigningIn_ = action == spotify::Action::Login;
+        spotifyTask_ = std::make_shared<YoutubeExplode::CancellationTokenSource>();
+        static std::weak_ptr<YoutubeExplode::CancellationTokenSource> active;
+        static const bool hooked = [] {
+            ctx().persistHooks.push_back([] { if (auto task = active.lock()) task->cancel(); });
+            return true;
+        }();
+        (void)hooked;
+        active = spotifyTask_;
+        auto token = spotifyTask_->token();
+        rebuilder()();
+        async(Priority::Normal, life_.ref(), [action, client, token] {
+            return spotify::run(action, client, [token](std::string url) {
+                Dispatcher::post([token, url = std::move(url)] {
+                    if (!token.isCancellationRequested()) sysopen::url(url);
+                });
+            }, token);
+        }, [this, action](Result<spotify::Result> result) {
+            spotifyTask_.reset();
+            build();
+            using S = spotify::Status;
+            switch (result ? result->status : S::Network) {
+            case S::Cancelled: return;
+            case S::Busy: return toast(tr(L"Başka bir Spotify işlemi sürüyor."), true);
+            case S::InvalidClient: return toast(tr(L"Spotify Client ID ve yönlendirme adresini kontrol et."), true);
+            case S::Denied: return toast(tr(L"Spotify bağlantısı reddedildi."), true);
+            case S::PortBusy: return toast(tr(L"Spotify için 43821 numaralı yerel bağlantı noktası açılamadı."), true);
+            case S::Timeout: return toast(tr(L"Spotify bağlantısı zaman aşımına uğradı."), true);
+            case S::Expired: return toast(tr(L"Spotify oturumu geçersiz. Bağlantıyı kes ve tekrar giriş yap."), true);
+            case S::Storage: return toast(tr(L"Spotify oturumu dosyasına erişilemedi."), true);
+            case S::Limited: return toast(tr(L"Spotify istek sınırına ulaşıldı. Daha sonra tekrar dene."), true);
+            case S::Forbidden: return toast(tr(L"Spotify erişimi engelledi. Uygulama izinlerini kontrol et."), true);
+            case S::Network: return toast(tr(L"Spotify bağlantısı kurulamadı."), true);
+            case S::Ok: break;
+            }
+            if (action == spotify::Action::Login) return toast(tr(L"Spotify bağlı"));
+            if (action == spotify::Action::Logout) return toast(tr(L"Spotify oturumu kapatıldı."));
+            if (result->unavailable)
+                toast(i18n::format(tr(L"Spotify {} çalma listesine erişim vermedi."), {std::to_wstring(result->unavailable)}), true);
+            if (!result->library.empty()) spotify_export::review(std::move(result->library));
+            else if (!result->unavailable) toast(tr(L"Spotify kitaplığında içe aktarılacak şarkı bulunamadı."));
+        });
+    }
+
+    void buildSpotifyRows(ui::Column* c) {
+        if (spotifyTask_) {
+            auto* row = c->add<SettingRow>(L"Spotify", spotifySigningIn_ ? tr(L"Tarayıcıda onayla ve ShadeTube'a dön.")
+                                                                       : tr(L"Spotify kitaplığı okunuyor…"));
+            row->control<Button>(130.f, ButtonKind::Secondary, tr(L"Vazgeç"))->onClick = [task = spotifyTask_] { task->cancel(); };
+        } else if (spotify::connected()) {
+            auto* row = c->add<SettingRow>(tr(L"Spotify bağlı"),
+                tr(L"Spotify beğenilerini ve çalma listelerini yerel kitaplığına ekle. Spotify değişmez."));
+            row->control<Button>(140.f, ButtonKind::Primary, tr(L"İçe aktar"))->onClick = [this] { startSpotify(spotify::Action::Import); };
+            auto* logout = c->add<SettingRow>(L"Spotify", tr(L"Spotify oturumunu bu cihazdan kaldır. İçe aktarılanlar kalır."));
+            logout->control<Button>(150.f, ButtonKind::Secondary, tr(L"Bağlantıyı kes"), "logout")->onClick =
+                [this] { startSpotify(spotify::Action::Logout); };
+        } else {
+            auto* setup = c->add<SettingRow>(tr(L"Yönlendirme adresi"), toWide(spotify::redirect));
+            setup->control<Button>(165.f, ButtonKind::Secondary, L"Spotify Dashboard")->onClick =
+                [] { sysopen::url("https://developer.spotify.com/dashboard"); };
+            auto* row = c->add<SettingRow>(L"Spotify Client ID", tr(L"Spotify uygulamanın Client ID değerini gir. Client Secret gerekmez."));
+            auto* id = row->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, L"Client ID");
+            auto* login = c->add<SettingRow>(tr(L"Spotify hesabına giriş yap"), tr(L"Tarayıcıda onayla ve ShadeTube'a dön."));
+            login->control<Button>(140.f, ButtonKind::Primary, tr(L"Giriş yap"))->onClick =
+                [this, id] { startSpotify(spotify::Action::Login, toUtf8(id->text())); };
+        }
+    }
+
+    std::wstring archiveAddress_;
+
     void buildArchiveRows(ui::Column* c) {
         namespace api = player::archive;
         if (api::connected()) {
@@ -642,7 +722,7 @@ private:
             sync->onClick = [this] {
                 archivesync::request([this,ref=life_.ref()] { if (!ref.expired()) build(); });
             };
-            auto* row = c->add<SettingRow>(L"music.a-net.one", tr(L"Bu cihazın bağlantısını kes ve bekleyen işlemleri sil."));
+            auto* row = c->add<SettingRow>(toWide(api::serverUrl()), tr(L"Bu cihazın bağlantısını kes ve bekleyen işlemleri sil."));
             auto* logout = row->control<Button>(150.f, ButtonKind::Secondary, tr(L"Bağlantıyı kes"), "logout");
             logout->onClick = [this,logout] {
                 logout->setEnabled(false);
@@ -650,19 +730,26 @@ private:
             };
             return;
         }
+        auto* server = c->add<SettingRow>(tr(L"Sunucu adresi"), tr(L"HTTPS adresini gir. Özel bir bağlantı noktası ekleyebilirsin."));
+        auto* address = server->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, L"https://");
+        if (archiveAddress_.empty()) archiveAddress_ = toWide(api::serverUrl());
+        address->setText(archiveAddress_, true);
+        address->onChange = [this](const std::wstring& text) { archiveAddress_ = text; };
         auto* row = c->add<SettingRow>(tr(L"Tek kullanımlık kod"), api::needsPairing()
             ? tr(L"Yeniden bağlanmak için yeni bir kod gir.") : tr(L"Bağlantı için sunucuda shadetube-server pair komutunu çalıştır."));
         auto* code = row->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, tr(L"Tek kullanımlık kod"));
         code->setMasked(true);
-        auto* row2 = c->add<SettingRow>(L"https://music.a-net.one",
+        auto* row2 = c->add<SettingRow>(L"ShadeTube Server",
             tr(L"Dinlenen şarkıları, beğenileri, engelleri ve geçmişi eşitle. Şarkılar 30 saniye veya yarısı dinlenince gönderilir."));
         auto* link = row2->control<Button>(140.f, ButtonKind::Primary, tr(L"Bağlan"), "wifi");
-        link->onClick = [this,code,link] {
+        link->onClick = [this,code,link,address] {
+            auto url = api::normalizeServerUrl(toUtf8(address->text()));
+            if (url.empty()) return toast(tr(L"Geçerli bir HTTPS sunucu adresi gir."), true);
             auto value = toUtf8(code->text());
             if (value.empty()) return;
             code->setText({},true);
             link->setEnabled(false);
-            async(Priority::Normal,life_.ref(),[value=std::move(value)] {return api::pair(value);},
+            async(Priority::Normal,life_.ref(),[url, value=std::move(value)] {return api::pair(url, value);},
                 [this](Result<bool> r) {
                     if (r && *r) {
                         archivesync::request();
@@ -697,26 +784,17 @@ private:
             // A lower limit evicts at once; "Kapalı" empties the cache.
             async(Priority::Low, life_.ref(), [cache] { cache->trim(); }, [this](Result<Unit>) { build(); });
         };
-        auto field = [c](std::wstring title, std::wstring hint, std::wstring example, std::string Settings::*member) {
-            auto* row = c->add<SettingRow>(std::move(title), hint);
-            auto* box = row->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, std::move(example));
-            box->setText(toWide(Settings::get().*member));
-            box->onChange = [row, hint, member](const std::wstring& value) {
-                const auto text = toUtf8(value);
-                const bool valid = text.empty() || (member == &Settings::audioCacheDir
-                    ? audio::plat::fsPath(value).is_absolute() : cachemodel::portOf(text) != 0);
-                row->setDescription(valid ? hint : tr(L"Geçersiz değer, değişiklik kaydedilmedi."));
-                if (!valid) return;
-                Settings::get().*member = text;
-                Settings::get().markDirty();
-            };
+        const auto hint = tr(L"Tam yol. Boş bırakırsan varsayılan klasör kullanılır. Yeniden başlatınca değişir, eski dosyalar taşınmaz.");
+        auto* folder = c->add<SettingRow>(tr(L"Şarkı önbelleği klasörü"), hint);
+        auto* box = folder->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, L"");
+        box->setText(toWide(Settings::get().audioCacheDir));
+        box->onChange = [folder, hint](const std::wstring& value) {
+            const bool valid = value.empty() || audio::plat::fsPath(value).is_absolute();
+            folder->setDescription(valid ? hint : tr(L"Geçersiz değer, değişiklik kaydedilmedi."));
+            if (!valid) return;
+            Settings::get().audioCacheDir = toUtf8(value);
+            Settings::get().markDirty();
         };
-        field(tr(L"Şarkı önbelleği klasörü"),
-              tr(L"Tam yol. Boş bırakırsan varsayılan klasör kullanılır. Yeniden başlatınca değişir, eski dosyalar taşınmaz."),
-              L"", &Settings::audioCacheDir);
-        field(tr(L"Yerel yapay zekâ"),
-              tr(L"Eksik bilgiler için 127.0.0.1 üzerinde OpenAI uyumlu sunucu (port/model). Boşsa kapalı. Yeniden başlatınca uygulanır."),
-              L"11434/qwen3:8b", &Settings::audioCacheModel);
         const auto st = cache->stats();
         auto* row2 = c->add<SettingRow>(
             tr(L"Önbellekteki şarkılar"),

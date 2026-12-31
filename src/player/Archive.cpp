@@ -30,6 +30,8 @@ struct State {
     std::mutex auth, queue, worker;
     std::atomic<bool> enabled{}, expired{}, privacy{};
     std::string access, refresh;
+    std::string origin; // writers hold auth + queue, readers hold either
+    std::string queueOrigin;
     int64_t until = 0;
     int64_t cursor = 0;
     json jobs = json::array();
@@ -62,20 +64,31 @@ bool validToken(const std::string& s) {
 }
 void saveLocked() {
     auto& s = state();
-    safefile::write(queueFile(), json{{"cursor", s.cursor}, {"jobs", s.jobs}}.dump(), {.keepOld = false});
+    safefile::write(queueFile(), json{{"origin", s.queueOrigin}, {"cursor", s.cursor}, {"jobs", s.jobs}}.dump(), {.keepOld = false});
 }
-bool acceptSession(const json& data, bool save) {
+bool acceptSession(const json& data, bool save, const std::string& origin) {
     auto& s = state();
     auto access = str(data, "access_token"), refresh = str(data, "refresh_token");
-    if (!validToken(access) || !validToken(refresh))
+    if (origin.empty() || !validToken(access) || !validToken(refresh))
         return false;
     int64_t until = data.value("until", int64_t{0});
     if (save) {
         until = now() + data.value("expires_in", 900);
         const auto blob =
-            secret::protect(json{{"access_token", access}, {"refresh_token", refresh}, {"until", until}}.dump(), L"ShadeTube Server");
+            secret::protect(json{{"origin", origin}, {"access_token", access}, {"refresh_token", refresh}, {"until", until}}.dump(), L"ShadeTube Server");
         if (!blob || !safefile::write(sessionFile(), *blob, {.keepOld = false}))
             return false;
+    }
+    {
+        std::lock_guard q(s.queue);
+        if (s.queueOrigin != origin) {
+            for (const auto& job : s.jobs) dropFile(job);
+            s.jobs = json::array();
+            s.cursor = 0;
+            s.queueOrigin = origin;
+            saveLocked();
+        }
+        s.origin = origin;
     }
     s.access = std::move(access);
     s.refresh = std::move(refresh);
@@ -98,36 +111,42 @@ HttpResponse send(const HttpRequest& request, int seconds, const CT& ct = {}) {
 }
 HttpRequest request(const std::string& path, const json& body = nullptr) {
     return {body.is_null() ? "GET" : "POST",
-            std::string(origin) + "/api/v1/" + path,
+            "/api/v1/" + path,
             {{"Content-Type", "application/json"}},
             body.is_null() ? "" : body.dump()};
 }
-std::string authorize(const std::string& stale = {}) {
+std::string authorize(const std::string& origin, const std::string& stale) {
     auto& s = state();
     std::lock_guard lock(s.auth);
-    if (!s.enabled)
+    if (!s.enabled || s.origin != origin)
         return {};
     if (s.access != stale && s.until > now() + 60)
         return s.access;
-    auto r = send(request("auth/refresh", {{"refresh_token", s.refresh}}), 5);
-    if (r.statusCode == 401 || (r.statusCode == 200 && !acceptSession(json::parse(r.body), true))) {
+    auto req = request("auth/refresh", {{"refresh_token", s.refresh}});
+    req.url = origin + req.url;
+    auto r = send(req, 5);
+    if (r.statusCode == 401 || (r.statusCode == 200 && !acceptSession(json::parse(r.body), true, origin))) {
         s.expired = true;
         s.enabled = false;
         return {};
     }
     return r.statusCode == 200 ? s.access : std::string{};
 }
-HttpResponse api(HttpRequest req, int timeout, const CT& ct = {}, std::string* used = nullptr) {
+HttpResponse api(HttpRequest req, int timeout, const CT& ct = {}, Stream* used = nullptr) {
+    const auto origin = serverUrl();
+    req.url = origin + req.url;
     std::string token;
     for (int attempt = 0; attempt < 2; ++attempt) {
-        token = authorize(token);
+        token = authorize(origin, token);
         if (token.empty())
             return {};
         req.headers.emplace_back("Authorization", "Bearer " + token);
         auto r = send(req, timeout, ct);
         if (r.statusCode != 401) {
-            if (used)
-                *used = token;
+            if (used) {
+                used->bearer = token;
+                used->url = origin;
+            }
             return r;
         }
         req.headers.pop_back();
@@ -185,6 +204,40 @@ Track asTrack(const json& data) {
 }
 } // namespace
 
+std::string normalizeServerUrl(std::string url) {
+    const auto start = url.find_first_not_of(" \t\r\n");
+    if (start == std::string::npos) return {};
+    url = url.substr(start, url.find_last_not_of(" \t\r\n") - start + 1);
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    for (auto& ch : url) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    const bool https = url.starts_with("https://");
+    if (!https && !url.starts_with("http://")) return {};
+    auto host = url.substr(https ? 8 : 7);
+    if (auto pos = host.find(':'); pos != std::string::npos) {
+        auto port = host.substr(pos + 1);
+        if (port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos) return {};
+        int n = std::stoi(port);
+        if (n < 1 || n > 65535) return {};
+        host.resize(pos);
+    }
+    if (!https && host != "127.0.0.1") return {};
+    if (host.empty() || host.size() > 253 || host.back() == '.' ||
+        host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") != std::string::npos) return {};
+    for (size_t i = 0; i < host.size();) {
+        auto end = host.find('.', i);
+        if (end == std::string::npos) end = host.size();
+        if (end == i || end - i > 63 || host[i] == '-' || host[end - 1] == '-') return {};
+        i = end + 1;
+    }
+    return url;
+}
+
+std::string serverUrl() {
+    auto& s = state();
+    std::lock_guard lock(s.queue);
+    return s.origin;
+}
+
 bool connected() {
     return state().enabled;
 }
@@ -208,6 +261,7 @@ void load() {
     try {
         if (auto saved = safefile::readJson(queueFile()); saved && saved->contains("jobs") && saved->at("jobs").is_array()) {
             std::lock_guard q(s.queue);
+            s.queueOrigin = str(*saved, "origin");
             s.jobs = saved->at("jobs");
             s.cursor = saved->value("cursor", int64_t{0});
         }
@@ -215,13 +269,16 @@ void load() {
         if (!saved.data || saved.data->empty())
             return;
         const auto plain = secret::unprotect(*saved.data);
-        if (!plain || !acceptSession(json::parse(*plain), false))
+        auto data = plain ? json::parse(*plain) : json::object();
+        if (!acceptSession(data, false, normalizeServerUrl(str(data, "origin"))))
             s.expired = true;
     } catch (...) {
         s.expired = true;
     }
 }
-bool pair(std::string code) {
+bool pair(std::string url, std::string code) {
+    const auto origin = normalizeServerUrl(std::move(url));
+    if (origin.empty()) return false;
     auto& s = state();
     std::lock_guard worker(s.worker);
     std::lock_guard lock(s.auth);
@@ -235,8 +292,10 @@ bool pair(std::string code) {
     const char* device = "ShadeTube Linux";
 #endif
     try {
-        const auto r = send(request("auth/pair", {{"code", code}, {"device_name", device}}), 10);
-        return r.statusCode == 201 && acceptSession(json::parse(r.body), true);
+        auto req = request("auth/pair", {{"code", code}, {"device_name", device}});
+        req.url = origin + req.url;
+        const auto r = send(req, 10);
+        return r.statusCode == 201 && acceptSession(json::parse(r.body), true, origin);
     } catch (...) {
         return false;
     }
@@ -256,6 +315,8 @@ void disconnect() {
     s.refresh.clear();
     safefile::write(sessionFile(), "", {.keepOld = false});
     std::lock_guard q(s.queue);
+    s.origin.clear();
+    s.queueOrigin.clear();
     for (const auto& job : s.jobs)
         dropFile(job);
     s.jobs = json::array();
@@ -267,7 +328,7 @@ std::optional<Stream> resolve(const Track& t, const std::string& video, const CT
         return {};
     try {
         Stream result;
-        auto r = api(request("tracks/resolve", metadata(t, video)), 3, ct, &result.bearer);
+        auto r = api(request("tracks/resolve", metadata(t, video)), 3, ct, &result);
         if (r.statusCode != 200)
             return {};
         auto data = json::parse(r.body);
@@ -287,7 +348,7 @@ std::optional<Stream> resolve(const Track& t, const std::string& video, const CT
         result.video = alias(data, "youtube");
         if (!video.empty() && !result.video.empty() && result.video != video)
             return {};
-        result.url = std::string(origin) + "/api/v1/tracks/" + std::to_string(result.id) + "/stream";
+        result.url += "/api/v1/tracks/" + std::to_string(result.id) + "/stream";
         return result;
     } catch (...) {
         return {};
@@ -376,7 +437,7 @@ HttpResponse upload(const json& job) {
         return {};
     const auto boundary = "ShadeTube" + nonce();
     HttpRequest req{
-        "POST", std::string(origin) + "/api/v1/tracks/upload", {{"Content-Type", "multipart/form-data; boundary=" + boundary}}, {}};
+        "POST", "/api/v1/tracks/upload", {{"Content-Type", "multipart/form-data; boundary=" + boundary}}, {}};
     req.body.reserve(size + 4096);
     req.body =
         "--" + boundary + "\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n" + job.at("track").dump() + "\r\n--" +
@@ -388,7 +449,7 @@ HttpResponse upload(const json& job) {
     if (!in.read(req.body.data() + start, static_cast<std::streamsize>(size)) || !stillQueued(job))
         return {};
     req.body += "\r\n--" + boundary + "--\r\n";
-    return api(std::move(req), 60);
+    return api(std::move(req), 210);
 }
 bool process(const json& job) {
     const auto kind = str(job, "kind");

@@ -10,8 +10,9 @@ namespace st::player {
 class AudioCache;
 
 namespace archive {
-// The bearer credential stays bound to this single HTTPS origin. It is never put in a playback URL.
-inline constexpr char origin[] = "https://music.a-net.one";
+// Credentials are bound to the origin selected when pairing.
+std::string normalizeServerUrl(std::string url);
+std::string serverUrl();
 
 struct Stream {
     std::string url, bearer, mime, video;
@@ -31,7 +32,7 @@ struct Batch {
 
 // Worker threads only. Network failures are isolated from normal playback.
 void load();
-bool pair(std::string code);
+bool pair(std::string url, std::string code);
 void disconnect();
 std::optional<Stream> resolve(const catalog::Track& track, const std::string& video, const YoutubeExplode::CancellationToken& ct);
 Batch synchronize(AudioCache* cache);

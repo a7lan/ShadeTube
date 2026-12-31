@@ -184,6 +184,12 @@ std::string formatPairingCode(std::string_view code) {
     return std::string(code.substr(0, 4)) + "-" + std::string(code.substr(4));
 }
 
+std::string sha256Base64Url(std::string_view data) {
+    uint8_t digest[32]{};
+    sha256(data, digest);
+    return base64Url(digest, sizeof digest);
+}
+
 std::string sha256Hex(std::string_view data) {
     uint8_t digest[32]{};
     sha256(data, digest);

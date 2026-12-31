@@ -158,6 +158,7 @@ target_sources(ShadeTube PRIVATE
     PlaylistIO.cpp PlaylistIO.h
     PlaylistTransfer.cpp PlaylistTransfer.h
     ServiceImport.cpp ServiceImport.h
+    SpotifyLogin.cpp SpotifyLogin.h
     SpotifyExport.cpp SpotifyExport.h SpotifyExportUi.cpp   # Spotify's account data (YourLibrary.json) into the library
     CatalogMatch.cpp CatalogMatch.h
     Radio.cpp Radio.h

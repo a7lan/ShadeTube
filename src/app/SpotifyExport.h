@@ -78,6 +78,8 @@ inline constexpr bool kCanImport = true;
 
 // UI thread (app/SpotifyExportUi.cpp): the file picker (posted: safe from a click handler), then importFiles().
 void openImport();
+// UI thread: review a library received through the Spotify Web API.
+void review(Library library);
 // UI thread: reads `files` on a worker, shows what they hold and imports it when the user agrees (dev:
 // SHADETUBE_OVERLAY_DEMO's spotifyimport=<path>).
 void importFiles(std::vector<std::filesystem::path> files);

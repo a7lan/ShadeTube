@@ -355,6 +355,10 @@ void showSummary(std::shared_ptr<const Library> lib) {
 
 } // namespace
 
+void review(Library library) {
+    showSummary(std::make_shared<const Library>(std::move(library)));
+}
+
 void openImport() {
     Dispatcher::post([] {
         if (auto files = pickFiles(); !files.empty()) importFiles(std::move(files));

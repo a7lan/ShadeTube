@@ -33,6 +33,7 @@
 #include "core/Http.h"
 #include "core/Settings.h"
 #include "player/AudioCache.h"
+#include "player/Archive.h"
 #include "player/Player.h"
 #include "youtube/MatchService.h"
 
@@ -169,6 +170,7 @@ void testStore(const fs::path& tmp) {
     }
     {
         AudioCache c(dir);   // a new run
+        c.setFreeSpaceProbe([] { return kHugeFree; });
         c.setLimit(64ll << 20);
         CHECK(c.stats().count == 0);   // nothing before load()
         c.load();
@@ -777,6 +779,12 @@ int main() {
     fs::create_directories(tmp);
     st::testenv::setEnv("SHADETUBE_DATA_DIR", tmp / L"profile");   // never the user's profile
     st::testenv::setEnv("SHADETUBE_OFFLINE", "1");                // YouTube unreachable (part 6)
+    using st::player::archive::normalizeServerUrl;
+    CHECK(normalizeServerUrl(" HTTPS://Example.org:8443/ ") == "https://example.org:8443");
+    CHECK(normalizeServerUrl("https://192.0.2.1") == "https://192.0.2.1");
+    for (const char* invalid : {"", "http://example.org", "https://", "https://name@host", "https://a/b",
+                                "https://example.org:0", "https://a:70000", "https://x?y", "https://x#z", "https://a..b"})
+        CHECK(normalizeServerUrl(invalid).empty());
     testStore(tmp);
     testSafety(tmp);
     testSize(tmp);
