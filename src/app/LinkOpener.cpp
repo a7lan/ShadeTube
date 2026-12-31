@@ -201,6 +201,7 @@ std::wstring linkAction(const Link& link) {
     switch (link.kind) {
     case Kind::ServiceTrack:
     case Kind::MbRecording: return tr(L"Şarkıyı çal");
+    case Kind::SpotifyPlaylist:
     case Kind::ServicePlaylist: return tr(L"Yerel listeye aktar");
     case Kind::ServiceAlbum: return tr(L"Albümü aç");
     case Kind::ServiceShortLink: return tr(L"Bağlantıyı aç");
@@ -213,9 +214,8 @@ std::wstring linkAction(const Link& link) {
     case Kind::MbArtist: return tr(L"Sanatçıyı aç");
     case Kind::JamInvite: return tr(L"Oturuma katıl");
     case Kind::BlendInvite: return tr(L"Blend'e katıl");
-    case Kind::SpotifyTrack:   // Spotify links: nothing opens them (openLink() says so)
+    case Kind::SpotifyTrack:
     case Kind::SpotifyAlbum:
-    case Kind::SpotifyPlaylist:
     case Kind::SpotifyArtist:
     case Kind::SpotifyShow:
     case Kind::SpotifyUser:
@@ -235,7 +235,8 @@ const char* linkIcon(const Link& link) {
 }
 
 bool linkOpens(const Link& link) {
-    return link.kind != Kind::None && link.kind != Kind::Unsupported && link.service != Service::Spotify;
+    return link.kind != Kind::None && link.kind != Kind::Unsupported &&
+           (link.service != Service::Spotify || link.kind == Kind::SpotifyPlaylist);
 }
 
 bool openLink(const Link& link) {
@@ -262,7 +263,7 @@ bool openLink(const Link& link) {
               true);
         return true;
     }
-    if (link.service == Service::Spotify) {   // Spotify's catalog is not asked: none of its links can be opened
+    if (link.service == Service::Spotify && link.kind != Kind::SpotifyPlaylist) {
         toast(tr(L"Spotify bağlantıları açılamıyor"), true);
         return true;
     }
@@ -295,10 +296,10 @@ bool openLink(const Link& link) {
     case Kind::ServicePlaylist:
     case Kind::ServiceAlbum:
     case Kind::ServiceTrack:
-    case Kind::ServiceShortLink: transfer::openServiceLink(link); break;
-    case Kind::SpotifyTrack:   // (refused above)
-    case Kind::SpotifyAlbum:
     case Kind::SpotifyPlaylist:
+    case Kind::ServiceShortLink: transfer::openServiceLink(link); break;
+    case Kind::SpotifyTrack:
+    case Kind::SpotifyAlbum:
     case Kind::SpotifyArtist:
     case Kind::SpotifyShow:
     case Kind::SpotifyUser:

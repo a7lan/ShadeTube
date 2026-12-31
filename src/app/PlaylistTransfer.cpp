@@ -887,6 +887,7 @@ void importFromLink(links::Service service) {
             const auto link = links::parse(box->text());
             switch (link.kind) {
             case links::Kind::YouTubePlaylist: return importYouTubePlaylist(link.id);
+            case links::Kind::SpotifyPlaylist:
             case links::Kind::ServicePlaylist:
             case links::Kind::ServiceAlbum:
             case links::Kind::ServiceTrack:

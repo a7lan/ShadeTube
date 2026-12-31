@@ -197,6 +197,8 @@ std::string Song::artistLine() const {
 }
 
 std::optional<Ref> ref(const links::Link& link) {
+    if (link.service == Service::Spotify && link.kind == links::Kind::SpotifyPlaylist)
+        return Ref{Service::Spotify, Kind::Playlist, link.id};
     if (link.service != Service::Deezer && link.service != Service::AppleMusic && link.service != Service::Tidal) return std::nullopt;
     Ref r;
     r.service = link.service;
@@ -213,6 +215,7 @@ std::optional<Ref> ref(const links::Link& link) {
 
 std::wstring serviceName(Service s) {
     switch (s) {
+    case Service::Spotify: return L"Spotify";
     case Service::Deezer: return L"Deezer";
     case Service::AppleMusic: return L"Apple Music";
     case Service::Tidal: return L"TIDAL";
@@ -1031,6 +1034,46 @@ std::string tidalToken(const Net& net, const std::string& pageUrl, bool refresh)
     return token;
 }
 
+// Only public playlist metadata exposed by the Spotify embed. The page can contain
+// a limited selection or a non-personalized version of a mix.
+List readSpotify(const Ref& ref, const Net& net, const Progress& progress) {
+    if (ref.kind != Kind::Playlist || ref.id.size() != 22 ||
+        ref.id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
+        throw Error(Error::Format, "invalid Spotify playlist");
+    auto response = net.get("https://open.spotify.com/embed/playlist/" + ref.id, {{"Accept", "text/html"}});
+    if (response.statusCode != 200) throw Error(Error::NotFound, "Spotify playlist unavailable");
+    std::string_view html = response.body;
+    auto marker = html.find(R"(id="__NEXT_DATA__")");
+    auto start = html.find('>', marker);
+    auto end = html.find("</script>", start);
+    if (end == html.npos) throw Error(Error::NotFound, "no public playlist");
+    auto data = parseJson(html.substr(start + 1, end - start - 1));
+    const auto& entity = at(at(at(at(at(data, "props"), "pageProps"), "state"), "data"), "entity");
+    if (str(entity, "id") != ref.id || !at(entity, "trackList").is_array())
+        throw Error(Error::NotFound, "playlist unavailable");
+    List l;
+    l.id = ref.id;
+    l.title = str(entity, "name");
+    if (l.title.empty()) l.title = str(entity, "title");
+    l.owner = str(entity, "subtitle");
+    for (const auto& item : at(entity, "trackList")) {
+        Song song;
+        song.title = str(item, "title");
+        song.serviceId = str(item, "uri");
+        if (!song.serviceId.starts_with("spotify:track:") || song.title.empty()) {
+            ++l.skipped;
+            continue;
+        }
+        if (auto artists = str(item, "subtitle"); !artists.empty()) song.artists.push_back(artists);
+        song.durationMs = static_cast<int>(std::clamp<int64_t>(num(item, "duration"), 0, 86400000));
+        l.songs.push_back(std::move(song));
+    }
+    if (l.songs.empty()) throw Error(Error::NotFound, "no public Spotify tracks");
+    l.partial = l.songs.size() + l.skipped >= 100;
+    if (progress) progress(static_cast<int>(l.songs.size()), 0);
+    return l;
+}
+
 List readTidal(const Ref& ref, const Net& net, const Progress& progress) {
     const std::string pageUrl = std::string("https://tidal.com/browse/") +
                                 (ref.kind == Kind::Playlist ? "playlist/" : ref.kind == Kind::Album ? "album/" : "track/") + ref.id;
@@ -1107,6 +1150,7 @@ List read(const Ref& ref, const Fetch& fetch, const Progress& progress, const CT
     const auto started = std::chrono::steady_clock::now();
     List l;
     switch (ref.service) {
+    case Service::Spotify: l = readSpotify(ref, net, progress); break;
     case Service::Deezer: l = readDeezer(ref, net, progress); break;
     case Service::AppleMusic: l = readApple(ref, net, progress); break;
     case Service::Tidal: l = readTidal(ref, net, progress); break;

@@ -322,6 +322,18 @@ static svc::Error::Code errorOf(F&& f) {
 
 static void testReading() {
     std::printf("reading\n");
+    {
+        const auto ref = refOf("https://open.spotify.com/playlist/0123456789012345678901?si=test");
+        const auto list = svc::read(ref, [](const auto& req, const auto&) {
+            CHECK(req.url == "https://open.spotify.com/embed/playlist/0123456789012345678901");
+            CHECK(!req.hasHeader("Authorization") && !req.hasHeader("Cookie"));
+            return svc::HttpResponse{200, {}, R"(<script id="__NEXT_DATA__">{"props":{"pageProps":{"state":{"data":{"entity":{
+                "id":"0123456789012345678901","name":"Demo","trackList":[{"title":"Test","subtitle":"Artist",
+                "uri":"spotify:track:0123456789012345678901","duration":120000},null]}}}}}}</script>)"};
+        }, {}, {});
+        CHECK(list.title == "Demo" && list.songs.size() == 1 && list.skipped == 1);
+        CHECK(!list.songs.empty() && list.songs[0].durationMs == 120000 && list.songs[0].artistLine() == "Artist");
+    }
     // Deezer: header, then the tracks pages following `next`.
     {
         FakeNet n;

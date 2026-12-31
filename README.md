@@ -282,7 +282,14 @@ The saved session is tied to that address. To change servers, finish syncing fir
 Disconnecting clears pending uploads. Older sessions without an address require a new pairing.
 The device keeps the original playback format. The server handles MP3 conversion and optional metadata enrichment.
 
-**How do I connect Spotify?** Create a personal Web API app in the
+**Can I use Spotify Free?** On Android, open **Spotify • Made for you** on Home and sign in on Spotify's
+own page. Open a mix or playlist, then choose **Import** and check the number of songs before confirming.
+Only currently rendered tracks are available (up to 250). The web session stays in its own browser profile.
+Some sign-in methods or views may be unavailable in the embedded browser. On desktop the button opens the
+Spotify website. On both platforms you can paste a public Spotify playlist link into Search. The public embed
+may be incomplete or differ from the personalized list. Imports are snapshots.
+
+**How do I connect Spotify via the optional developer API?** Create a personal Web API app in the
 [Spotify Dashboard](https://developer.spotify.com/dashboard) and register the exact redirect URI
 `http://127.0.0.1:43821/spotify/callback`. In **Settings → Catalog**, enter only the public **Client ID**
 and click **Sign in**. Approve access in the browser on the same device, then return to ShadeTube.

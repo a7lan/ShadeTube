@@ -3,6 +3,10 @@
 #include "app/SpotifyExport.h"
 
 #include "app/AppContext.h"
+#include "app/SystemOpen.h"
+#ifdef __ANDROID__
+#include "core/Android.h"
+#endif
 #include "app/CatalogMatch.h"
 #include "app/Router.h"
 #include "app/Source.h"
@@ -354,6 +358,14 @@ void showSummary(std::shared_ptr<const Library> lib) {
 }
 
 } // namespace
+
+void openRecommendations() {
+#ifdef __ANDROID__
+    android::callVoid("openSpotify", "()V");
+#else
+    sysopen::url("https://open.spotify.com/");
+#endif
+}
 
 void review(Library library) {
     showSummary(std::make_shared<const Library>(std::move(library)));

@@ -8,6 +8,7 @@
 #include "app/App.h"
 #include "app/AppContext.h"
 #include "app/Instance.h"
+#include "app/SpotifyExport.h"
 #include "app/ProxySettings.h"
 #include "app/ThemeStudio.h"
 #include "core/Android.h"
@@ -225,6 +226,14 @@ ST_JNI(nativeBack)(JNIEnv*, jobject) {
 }
 
 // A link the activity was opened with (shadetube: / Spotify / YouTube, a share).
+ST_JNI(nativeSpotifyList)(JNIEnv* env, jobject, jstring data) {
+    post([text = st::android::toUtf8(env, data)] {
+        st::app::spotify_export::Library library;
+        if (st::app::spotify_export::parse("Playlist1.json", text, library) && library.playlistSongs() > 0)
+            st::app::spotify_export::review(std::move(library));
+    });
+}
+
 ST_JNI(nativeOpenLink)(JNIEnv* env, jobject, jstring link) {
     post([l = st::toWide(st::android::toUtf8(env, link))] { st::app::instance::deliverOpenLink(l); });
 }

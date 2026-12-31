@@ -12,6 +12,8 @@
 #include "app/Audiobooks.h"
 #include "app/ContentFilter.h"
 #include "app/HomeWidgets.h"
+#include "app/SpotifyExport.h"
+#include "ui/Controls.h"
 #include "app/InternetRadio.h"
 #include "app/LibraryView.h"
 #include "app/PageWidgets.h"
@@ -756,6 +758,8 @@ private:
         addTop(c, todayLabel(),
                toUpperTr(i18n::plural(L"{} çalma listesi", lib.playlists().size())) + L" · " +
                    toUpperTr(i18n::plural(L"{} beğeni", lib.liked().size())));
+        c->add<ui::Button>(ui::ButtonKind::Secondary, tr(L"Spotify • Sana özel"), "spotify-link")->onClick =
+            spotify_export::openRecommendations;
         auto* s = beginSections(c);
 
         // --- Yakında ("upcoming"): announced releases of the artists played most and followed (app/ArtistEventsUi).

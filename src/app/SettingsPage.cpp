@@ -688,6 +688,8 @@ private:
     }
 
     void buildSpotifyRows(ui::Column* c) {
+        auto* browse = c->add<SettingRow>(tr(L"Spotify • Sana özel"), tr(L"Spotify önerilerini aç. Herkese açık liste bağlantılarını aramaya yapıştırabilirsin."));
+        browse->control<Button>(150.f, ButtonKind::Secondary, L"Spotify", "spotify-link")->onClick = spotify_export::openRecommendations;
         if (spotifyTask_) {
             auto* row = c->add<SettingRow>(L"Spotify", spotifySigningIn_ ? tr(L"Tarayıcıda onayla ve ShadeTube'a dön.")
                                                                        : tr(L"Spotify kitaplığı okunuyor…"));

@@ -8,7 +8,7 @@
 //   YouTube video                                 -> plays as a single song pinned to exactly that video (never
 //                                                     re-matched), titled from the video ("Artist - Title")
 //   shadetube://jam/ invite                       -> joins the "Birlikte dinle" session (app/Together)
-//   Spotify link (any kind)                       -> a toast: Spotify's catalog is not asked, so none opens
+//   Spotify playlist                             -> import public tracks
 //   Unsupported                                   -> a toast; nothing is searched
 #include "app/Links.h"
 
@@ -22,7 +22,7 @@ std::wstring linkLabel(const links::Link& link);
 std::wstring linkAction(const links::Link& link);
 // Icon for the hint row ("spotify-link", "youtube-source", "link").
 const char* linkIcon(const links::Link& link);
-// True when openLink() does something with it (false: None, Unsupported, and every Spotify link).
+// True when openLink() does something with it (false: None, Unsupported, and unsupported Spotify kinds).
 bool linkOpens(const links::Link& link);
 
 // Opens `link` (see above). False only for Kind::None: the caller searches for the text instead.

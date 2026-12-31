@@ -70,6 +70,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     native void nativeDeleteBefore(int before);
     native void nativeBack();
     native void nativeOpenLink(String link);
+    native void nativeSpotifyList(String data);
+
+    public void openSpotify() {
+        ui.post(() -> startActivityForResult(new Intent(this, SpotifyActivity.class), 7041));
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != 7041 || result != RESULT_OK || data == null) return;
+        String list = data.getStringExtra("list"), link = data.getStringExtra("link");
+        if (list != null) nativeSpotifyList(list);
+        else if (link != null) nativeOpenLink(link);
+    }
     static native void nativeLoginResult(String cookieHeader);
     static native void nativeMediaButton(int button);   // Smtc_android.cpp (Media.java's session and notification)
     static native void nativeMediaSeek(long positionMs);
