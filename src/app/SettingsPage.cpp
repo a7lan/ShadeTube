@@ -1,5 +1,9 @@
 // Settings page and the page factory.
 #include "app/Bpm.h"
+#include "app/ArchiveSync.h"
+#include "player/Archive.h"
+#include "app/CacheModel.h"
+#include "audio/FileIo.h"
 #include "app/Accounts.h"
 #include "app/Commands.h"
 #include "app/LyricsService.h"
@@ -86,7 +90,7 @@ std::wstring mb(uintmax_t bytes) {
 // The category cards in page order. The ids are the deep links (Route{Settings, <id>}: "--route settings:<id>", the
 // command palette), unchanged from the sections the page had before the cards.
 constexpr const char* kCardIds[] = {"catalog", "connections", "playback", "lyrics", "audio", "appearance", "window",
-                                    "keyboard", "downloads", "local", "storage", "remote", "jam", "filters", "blocklist",
+                                    "keyboard", "downloads", "local", "storage", "remote", "archive", "jam", "filters", "blocklist",
                                     "about"};
 
 bool isCardId(std::string_view id) {
@@ -607,6 +611,9 @@ private:
         buildRemoteSection(c, rebuilder());
 #endif
 
+        c = card("archive", "wifi", tr(L"Ev sunucusu"), L"ShadeTube Server · music.a-net.one");
+        buildArchiveRows(c);
+
         c = card("jam", "users", tr(L"Birlikte dinle"), tr(L"Görünen ad, MQTT sunucusu, gizlilik"));
         buildJamRows(c, rebuilder());
 
@@ -625,8 +632,47 @@ private:
         contentReady();
     }
 
-    // Song cache (player/AudioCache): its size limit, what it holds and "Temizle". File work runs on a worker; the page
-    // is built again once it is done.
+    // Code input and session management. Credentials are kept outside Settings.
+    void buildArchiveRows(ui::Column* c) {
+        namespace api = player::archive;
+        if (api::connected()) {
+            auto* status = c->add<SettingRow>(archivesync::online() ? tr(L"Eşitlendi") : tr(L"Eşitleme bekleniyor"),
+                i18n::format(tr(L"Bekleyen işlemler: {}"), {std::to_wstring(api::pending())}));
+            auto* sync = status->control<Button>(160.f, ButtonKind::Secondary, tr(L"Eşitlemeyi başlat"), "wifi");
+            sync->onClick = [this] {
+                archivesync::request([this,ref=life_.ref()] { if (!ref.expired()) build(); });
+            };
+            auto* row = c->add<SettingRow>(L"music.a-net.one", tr(L"Bu cihazın bağlantısını kes ve bekleyen işlemleri sil."));
+            auto* logout = row->control<Button>(150.f, ButtonKind::Secondary, tr(L"Bağlantıyı kes"), "logout");
+            logout->onClick = [this,logout] {
+                logout->setEnabled(false);
+                async(Priority::Low,life_.ref(),[] { api::disconnect(); }, [this](Result<Unit>) { build(); });
+            };
+            return;
+        }
+        auto* row = c->add<SettingRow>(tr(L"Tek kullanımlık kod"), api::needsPairing()
+            ? tr(L"Yeniden bağlanmak için yeni bir kod gir.") : tr(L"Bağlantı için sunucuda shadetube-server pair komutunu çalıştır."));
+        auto* code = row->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, tr(L"Tek kullanımlık kod"));
+        code->setMasked(true);
+        auto* row2 = c->add<SettingRow>(L"https://music.a-net.one",
+            tr(L"Dinlenen şarkıları, beğenileri, engelleri ve geçmişi eşitle. Şarkılar 30 saniye veya yarısı dinlenince gönderilir."));
+        auto* link = row2->control<Button>(140.f, ButtonKind::Primary, tr(L"Bağlan"), "wifi");
+        link->onClick = [this,code,link] {
+            auto value = toUtf8(code->text());
+            if (value.empty()) return;
+            code->setText({},true);
+            link->setEnabled(false);
+            async(Priority::Normal,life_.ref(),[value=std::move(value)] {return api::pair(value);},
+                [this](Result<bool> r) {
+                    if (r && *r) {
+                        archivesync::request();
+                        toast(tr(L"Sunucuya bağlanıldı"));
+                    } else toast(tr(L"Bağlanılamadı. Kodu ve HTTPS bağlantısını denetle."));
+                    build();
+                });
+        };
+    }
+
     void buildSongCacheRows(ui::Column* c) {
         auto* cache = ctx().audioCache;
         if (!cache) return;
@@ -634,24 +680,43 @@ private:
             async(Priority::Low, life_.ref(), [cache] { cache->load(); }, [this](Result<Unit>) { build(); });
         auto* row = c->add<SettingRow>(
             tr(L"Şarkı önbelleği"),
-            tr(L"Sonuna kadar indirilen şarkılar bu bilgisayarda saklanır; tekrar çalınca beklemeden ve internet olmadan "
-               L"başlar. Sınıra gelince en uzun süredir çalınmayanlar silinir. İndirdiğin şarkılar burada yer kaplamaz."));
-        static const int kLimits[] = {0, 500, 1024, 2048, 5120};
+            tr(L"Yalnızca tam indirilen şarkılar saklanır. Süresiz seçeneğinde yer azalınca yeni kayıt durur. Sınır seçmek eski şarkıları, kapatmak tümünü siler."));
+        static const int kLimits[] = {0, 500, 1024, 2048, 5120, -1};
         const int mbNow = Settings::get().audioCacheMb;
         int cur = 0;   // a hand-edited limit shows as the nearest step
         for (int i = 1; i < 5; ++i)
             if (std::abs(kLimits[i] - mbNow) < std::abs(kLimits[cur] - mbNow)) cur = i;
         auto gb = [](int n) { return i18n::format(tr(L"{} GB"), {std::to_wstring(n)}); };
         auto* seg = row->control<Segmented>(
-            300.f, std::vector<std::wstring>{tr(L"Kapalı"), i18n::format(tr(L"{} MB"), {L"500"}), gb(1), gb(2), gb(5)}, cur);
+            300.f, std::vector<std::wstring>{tr(L"Kapalı"), i18n::format(tr(L"{} MB"), {L"500"}), gb(1), gb(2), gb(5), tr(L"Süresiz")}, mbNow == -1 ? 5 : cur);
         seg->onChange = [this, cache](int i) {
-            const int mb = kLimits[std::clamp(i, 0, 4)];
+            const int mb = kLimits[std::clamp(i, 0, 5)];
             Settings::get().audioCacheMb = mb;
             Settings::get().markDirty();
-            cache->setLimit(int64_t{mb} << 20);
+            cache->setLimitMb(mb);
             // A lower limit evicts at once; "Kapalı" empties the cache.
             async(Priority::Low, life_.ref(), [cache] { cache->trim(); }, [this](Result<Unit>) { build(); });
         };
+        auto field = [c](std::wstring title, std::wstring hint, std::wstring example, std::string Settings::*member) {
+            auto* row = c->add<SettingRow>(std::move(title), hint);
+            auto* box = row->control<ui::TextBox>(320.f, ui::TextBox::Look::Field, std::move(example));
+            box->setText(toWide(Settings::get().*member));
+            box->onChange = [row, hint, member](const std::wstring& value) {
+                const auto text = toUtf8(value);
+                const bool valid = text.empty() || (member == &Settings::audioCacheDir
+                    ? audio::plat::fsPath(value).is_absolute() : cachemodel::portOf(text) != 0);
+                row->setDescription(valid ? hint : tr(L"Geçersiz değer, değişiklik kaydedilmedi."));
+                if (!valid) return;
+                Settings::get().*member = text;
+                Settings::get().markDirty();
+            };
+        };
+        field(tr(L"Şarkı önbelleği klasörü"),
+              tr(L"Tam yol. Boş bırakırsan varsayılan klasör kullanılır. Yeniden başlatınca değişir, eski dosyalar taşınmaz."),
+              L"", &Settings::audioCacheDir);
+        field(tr(L"Yerel yapay zekâ"),
+              tr(L"Eksik bilgiler için 127.0.0.1 üzerinde OpenAI uyumlu sunucu (port/model). Boşsa kapalı. Yeniden başlatınca uygulanır."),
+              L"11434/qwen3:8b", &Settings::audioCacheModel);
         const auto st = cache->stats();
         auto* row2 = c->add<SettingRow>(
             tr(L"Önbellekteki şarkılar"),

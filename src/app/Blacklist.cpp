@@ -29,6 +29,7 @@ namespace {
 using json = nlohmann::json;
 using catalog::ArtistRef;
 using catalog::Track;
+std::function<void(const Track&, bool)> trackChanged;
 
 // Title + first artist of another release counts as the same recording within this duration difference.
 constexpr int kSameRecordingMs = 3000;
@@ -286,8 +287,11 @@ void setTrackBlocked(const Track& t, bool blocked) {
         if (s.tracks.size() == before) return;
         ST_LOG_INFO("blacklist", "track unblocked: {}", t.name);
     }
+    if (trackChanged) trackChanged(t, blocked);
     changed();
 }
+
+void onTrackChange(std::function<void(const Track&, bool)> fn) { trackChanged = std::move(fn); }
 
 void setArtistBlocked(const std::string& artistId, const std::string& artistName, bool blocked) {
     ensureLoaded();
@@ -311,9 +315,18 @@ void remove(const Entry& entry) {
     auto& s = state();
     const auto same = [&](const Entry& e) { return e.id == entry.id && e.name == entry.name && e.addedAt == entry.addedAt; };
     const size_t before = s.tracks.size() + s.artists.size();
+    const bool song = std::any_of(s.tracks.begin(), s.tracks.end(), same);
+    Track track;
+    if (song) {
+        track.id = entry.id;
+        track.name = entry.name;
+        track.durationMs = entry.durationMs;
+        if (!entry.artist0.empty()) track.artists.push_back({{}, entry.artist0});
+    }
     std::erase_if(s.tracks, same);
     std::erase_if(s.artists, same);
     if (s.tracks.size() + s.artists.size() == before) return;
+    if (song && trackChanged) trackChanged(track, false);
     ST_LOG_INFO("blacklist", "entry removed: {}", entry.name);
     changed();
 }

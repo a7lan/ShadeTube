@@ -183,7 +183,9 @@ struct Settings {
     int videoX = -1, videoY = -1;        // the video window's position (screen px; -1 = next to the main window)
     int videoW = 640, videoH = 360;      // ... and size (DIPs)
     // Song cache (player/AudioCache): played streams kept on disk up to this many MB; 0 = off.
-    int audioCacheMb = 1024;
+    int audioCacheMb = 1024;   // -1 keeps songs indefinitely
+    std::string audioCacheDir;
+    std::string audioCacheModel;   // port/model on loopback, empty disables enrichment
     // Tempo (BPM) analysis of songs on this PC in the background (app/Bpm): local files, downloads, the song cache.
     // Tags are read either way; off = no audio is decoded for it.
     bool bpmAnalysis = true;

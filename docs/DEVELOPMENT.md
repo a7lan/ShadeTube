@@ -2792,6 +2792,15 @@ image, a gallery and every shelf median 2.9, p90 10 ms, the heavy frames on firs
 biography with a gradient over its opaque fill instead of a layer (14 -> 7 ms frames there).
 ### 3.45 Song cache
 
+- Set `audioCacheDir` to an absolute path in Library and storage. Restart to switch folders. Old files stay
+  in place. Custom folders use `.shadetube-index.json`. Legacy flat entries still play in the default folder.
+- Choose Forever (`audioCacheMb = -1`) to disable automatic eviction. New writes stop at 1 GiB free.
+  Switching to a size limit or Off can delete saved songs immediately. Manual clear still works.
+- New streams use catalog credits, album and title, plus the first known genre from local tags or MusicBrainz.
+  Optional `audioCacheModel` accepts `port/model` (e.g. `11434/qwen3:8b`) after restart. Only track metadata
+  goes to `http://127.0.0.1:<port>/v1/chat/completions`. Empty disables it. Missing fields fall back to the
+  video title, channel or Unknown folders when the local model cannot identify them.
+
 `player/AudioCache` keeps the streams of played songs on disk (`cache\audio`), so a song heard before starts from the
 file without a single request, also offline. Until 0.10.0 every play downloaded the stream again: `MatchService`'s
 "stream cache" only remembers stream URLs (until they expire, ~5 h) and the engine's buffer is a temporary file deleted
@@ -2800,7 +2809,7 @@ with the track.
 - **What is kept**: the YouTube or backup-server (Piped / Invidious) stream of a queue item (current or preloaded, not
   a song preview) that arrived completely while it played. `ProgressiveBuffer` calls `StreamSource::onComplete` once
   on its download thread with the whole buffer (never for a cancelled or failed download; readers are untouched) and
-  `AudioCache::store` copies it byte for byte to `<videoId>-<itag>.m4a|.webm`. A song skipped before its download
+  `AudioCache::store` copies it byte for byte to `Genre/Artist/Album/Title [videoId-itag].m4a|.webm`. A song skipped before its download
   completed is not kept. Podcasts, radio, local files and downloads never get here (they are on disk already), nor
   SoundCloud stand-ins (no video id). The entry (`index.json`) holds what a play needs without the network: the format
   (MIME type, codec, bit rate, itag), YouTube's `loudnessDb` (normalisation), the match (title, channel, duration,
@@ -2816,18 +2825,18 @@ with the track.
 - **Safety**: a stream is written as `.part`, flushed and renamed, so a partial download is never served. Every lookup
   checks the length and a sampled FNV-1a hash (the length, the first and last 64 KB, 16 blocks of 4 KB across the
   file: at most 192 KB read) and drops an entry that fails. `load()` drops entries whose file is gone or has
-  another length and files no entry knows (a crash's `.part`). A cached file that fails in the engine is removed by
+  another length. Only the default cache sweeps orphan files at its root. A cached file that fails in the engine is removed by
   the next resolve's worker and the song is resolved again from the network at the same position (an audio device
   error is not the file's: it stays, 3.4 Failures).
 - **Size**: `Settings::audioCacheMb` (Ayarlar › Kitaplık ve depolama › *Şarkı önbelleği*: Kapalı / 500 MB / 1 GB,
-  the default / 2 GB / 5 GB; any value in `settings.json`). The least recently played go first (a lookup counts), one
+  the default / 2 GB / 5 GB / Süresiz; any value in `settings.json`). The least recently played go first (a lookup counts), one
   stream may take at most a quarter of the limit, and the cache never leaves less than 1 GB free on its volume
   (`kMinFreeBytes`): on a nearly full disk it evicts before writing, or empties itself and writes nothing. *Kapalı*
   empties it, *Önbellekteki şarkılar › Temizle* clears it (both on a worker). Uninstalling with *Ayarları ve önbelleği
   de sil* removes it with the data folder.
 - **Downloads**: a download of a song whose stream the cache holds in the format the download would pick (the same
   profile; passthrough only MP4) is converted from that file: no stream request, also offline, and the SponsorBlock cuts
-  come from the kept segments when the lookup fails. A finished download removes the video's cached streams (a song is
+  come from the kept segments when the lookup fails. Outside permanent mode a finished download removes the video's cached streams (a song is
   never kept twice; the download plays first anyway, `localFileFor`).
 - **SponsorBlock**: `SponsorBlock::stored` / `onFetched` (wired by App, the class stays standalone): every successful
   lookup is kept with the video's entries, or held for one stored later in the run (the lookup lands before the stream

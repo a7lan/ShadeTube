@@ -1,4 +1,6 @@
 #include "app/AppContext.h"
+#include "player/Archive.h"
+#include "app/ArchiveSync.h"
 
 #include "app/AudiobookUi.h"
 #include "app/Blacklist.h"
@@ -217,18 +219,22 @@ bool Library::canLike(const std::string& trackId) const {
     return !trackId.empty() && !radio::isStationId(trackId) && !catalog::isPodcastId(trackId);
 }
 
-void Library::setLiked(const Track& t, bool liked) {
+void Library::setLiked(const Track& t, bool liked, bool fromArchive) {
     if (t.id.empty() || catalog::isPodcastId(t.id) || isLiked(t.id) == liked) return;
+    if (!fromArchive && !t.id.starts_with("local:")) {
+        player::archive::preference(t, false, liked);
+        archivesync::request();
+    }
     if (liked) {
         Track copy = t;
         copy.addedAt = nowUnix();
         liked_.insert(liked_.begin(), std::move(copy));
         likedIds_.insert(t.id);
-        toast(tr(L"Beğenilen Şarkılar'a eklendi"));
+        if (!fromArchive) toast(tr(L"Beğenilen Şarkılar'a eklendi"));
     } else {
         std::erase_if(liked_, [&](const Track& x) { return x.id == t.id; });
         likedIds_.erase(t.id);
-        toast(tr(L"Beğenilen Şarkılar'dan kaldırıldı"));
+        if (!fromArchive) toast(tr(L"Beğenilen Şarkılar'dan kaldırıldı"));
     }
     touch();
 }

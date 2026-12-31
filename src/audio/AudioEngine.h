@@ -104,6 +104,7 @@ struct StreamSource {
     // A download (url) that arrived completely: called once on its download thread with the whole stream, valid only
     // during the call (the song cache keeps a copy, player/AudioCache). Not for local files or live streams.
     std::function<void(const uint8_t* data, int64_t length)> onComplete;
+    std::string archiveBearer; // private request header, never included in the stream URL
 };
 
 enum class State { Idle, Loading, Playing, Paused, Ended, Error };

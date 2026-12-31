@@ -66,6 +66,7 @@ public:
     void setOnComplete(std::function<void(const uint8_t* data, int64_t length)> fn) { onComplete_ = std::move(fn); }
     // The User-Agent of its requests instead of the default (browser-like) one: podcast episodes send the podcast
     // client's, as their downloads do (some podcast CDNs refuse browser-like agents). Set before start().
+    void setArchiveBearer(std::string value) { archiveBearer_ = std::move(value); }
     void setUserAgent(std::wstring userAgent) { userAgent_ = std::move(userAgent); }
 
     void start();    // spawns the download thread
@@ -145,6 +146,7 @@ private:
     bool windowWait_ = false;              // the download thread waits for the reader to move the window
     std::atomic<int64_t> readAhead_{0};
     std::function<void(const uint8_t*, int64_t)> onComplete_;
+    std::string archiveBearer_;
     std::wstring userAgent_;               // "" = kUserAgent
     std::string error_;
 

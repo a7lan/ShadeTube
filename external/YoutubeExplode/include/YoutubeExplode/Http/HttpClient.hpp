@@ -61,6 +61,7 @@ struct HttpClientOptions {
     std::string proxy;
     /// Path to a PEM CA bundle (curl backend only). Empty = system default.
     std::string caBundlePath;
+    bool followRedirects = true;
 };
 
 /// Creates the platform default client: WinHTTP on Windows, libcurl elsewhere.

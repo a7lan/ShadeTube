@@ -144,7 +144,7 @@ private:
     void layoutCompact();
 
     ui::Slider* seek_;
-    ui::Button *shuffle_, *prev_, *next_, *repeat_, *heart_;
+    ui::Button *shuffle_, *prev_, *next_, *repeat_, *heart_, *dislike_;
     ui::PlayButton* play_;
     ui::Button *lyrics_, *queue_, *mini_, *expand_, *sleep_, *speed_;
     ui::Button* quality_ = nullptr;   // the playing song's codec and bitrate ("OPUS · 160", app/StreamQuality): the quality menu

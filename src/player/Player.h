@@ -141,6 +141,8 @@ public:
     // when resolving fails (offline), any cached format of it plays. Everything else (gapless preload, crossfade, seek,
     // preview, listen together, video mode) behaves the same for both. A cached file that fails to play is dropped and
     // the song resolved again.
+    std::function<std::string(const Track&)> cacheGenre;
+    std::function<bool(const Track&)> cacheBlocked;
     void setCache(AudioCache* cache) { cache_ = cache; }
     AudioCache* cache() const { return cache_; }
     bool currentFromCache() const { return !currentCacheKey_.empty(); }
@@ -316,6 +318,8 @@ private:
         youtube::Resolved r;
         std::wstring cachePath;
         std::string cacheKey;
+        std::string archiveBearer;
+        int64_t archiveId = 0;
         std::string profile;   // AudioCache::profile() of the stream choice
         std::string trackId;
     };
@@ -355,7 +359,7 @@ private:
     void rebuildOrder(int keepItemIndex);
     void notify();
     // `keep`: a complete download goes to the song cache (queue items; previews only read it).
-    audio::StreamSource sourceFor(const Resolution& res, uint64_t tag, int64_t durationHint, bool keep) const;
+    audio::StreamSource sourceFor(const Resolution& res, uint64_t tag, const Track& track, bool keep) const;
     audio::StreamSource localSource(const std::wstring& path, uint64_t tag, int64_t durationHint) const;
     int crossfadeInto(int orderIndex) const;   // crossfade length (ms) from the current item into that slot, 0 = gapless
     audio::Transition transitionFor(const Track& t) const;   // how a crossfade into `t` mixes (Settings::transition)

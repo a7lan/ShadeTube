@@ -55,6 +55,7 @@ void setStoreFile(const std::filesystem::path& file);   // use another file (dro
 // Another Spotify account became active (app/Accounts: each account has its own list): setStoreFile + the change
 // listeners, so the player and the lists follow the other list at once.
 void switchStoreFile(const std::filesystem::path& file);
+void onTrackChange(std::function<void(const catalog::Track&, bool)> fn);
 void onChanged(std::function<void()> fn);               // after every change (UI thread); never unregistered
 
 } // namespace st::app::blacklist

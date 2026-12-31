@@ -344,6 +344,14 @@ ProgressiveBuffer::Fetch ProgressiveBuffer::fetch(HttpState& http, int64_t start
         WinHttpCloseHandle(req);
         WaitForSingleObject(ctx.closed, 10000);
     };
+    if (!archiveBearer_.empty()) {
+        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        if (!WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy)) {
+            close();
+            return Fetch::Retry;
+        }
+        headers += L"Authorization: Bearer " + toWide(archiveBearer_) + L"\r\n";
+    }
     auto finishWait = [&](const char* what) -> Fetch {
         switch (waitOp(ctx.done, side)) {
         case 1: close(); return Fetch::Cancelled;

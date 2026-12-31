@@ -252,6 +252,51 @@ void testSafety(const fs::path& tmp) {
     }
 }
 
+void testLibrary(const fs::path& tmp) {
+    const auto dir = tmp / u8"Музыка";
+    fs::create_directories(dir);
+    std::ofstream(dir / "index.json") << "unrelated";
+    std::ofstream(dir / "other.mp3") << "unrelated";
+    const auto data = randomBytes(64 * kKB, 42);
+    auto song = *AudioCache::songFor(resolved("id1", 140), "wh", "t:1");
+    song.tags = st::player::SongTags{"Мир?", "Группа", "Live/2025", "Рок"};
+    {
+        AudioCache c(dir, true);
+        c.setLimitMb(-1);
+        c.setFreeSpaceProbe([] { return kHugeFree; });
+        CHECK(c.store(song, reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+        CHECK(fs::exists(dir / u8"Рок/Группа/Live_2025/Мир_ [id1-140].m4a"));
+        song.videoId = "id2";
+        song.tags->genre = "..";
+        song.tags->album.clear();
+        CHECK(c.store(song, reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+        CHECK(fs::exists(dir / u8"Unknown Genre/Группа/Unknown Album/Мир_ [id2-140].m4a"));
+    }
+    {
+        AudioCache c(dir, true);
+        c.setLimitMb(-1);
+        c.setFreeSpaceProbe([] { return AudioCache::kMinFreeBytes - 1; });
+        c.load();
+        CHECK(c.find("id1", "wh", ""));
+        CHECK(!put(c, "id3", 140, data));
+        c.trim();
+        CHECK(c.stats().count == 2);
+        c.setBlocked({"t:1"});
+        c.purgeBlocked();
+        CHECK(c.stats().count == 0);
+        c.setFreeSpaceProbe([] { return kHugeFree; });
+        CHECK(!c.store(song, reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+        c.setBlocked({});
+        CHECK(c.store(song, reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+        c.setBlocked({"yt:id2"});
+        c.purgeBlocked();
+        CHECK(!c.hasVideo("id2"));
+        c.clear();
+        CHECK(!fs::exists(dir / u8"Рок/Группа/Live_2025/Мир_ [id1-140].m4a"));
+        CHECK(fs::exists(dir / "other.mp3") && fs::file_size(dir / "index.json") == 9);
+    }
+}
+
 void testSize(const fs::path& tmp) {
     std::printf("size: LRU, limits, low disk\n");
     const fs::path dir = tmp / L"size";
@@ -735,6 +780,7 @@ int main() {
     testStore(tmp);
     testSafety(tmp);
     testSize(tmp);
+    testLibrary(tmp);
     testBufferHook();
     testEngine(tmp);
     testPlayer(tmp);

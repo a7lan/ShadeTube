@@ -412,6 +412,7 @@ private:
         src.mimeType = s.mimeType;
         src.durationMsHint = b.item.meta.durationMs;
         src.onComplete = s.onComplete;
+        src.archiveBearer = s.archiveBearer;
         src.userAgent = toWide(s.userAgent);   // podcast episodes: the podcast client's
         b.feed = std::make_shared<audio::MediaFeed>(std::move(src), shape);
         b.item.transcoded = !original;

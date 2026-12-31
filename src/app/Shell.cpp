@@ -1,4 +1,5 @@
 #include "app/Shell.h"
+#include "app/ArchiveSync.h"
 
 #include "app/Accounts.h"
 #include "app/Blacklist.h"
@@ -967,6 +968,9 @@ PlayerBar::PlayerBar()
     play_ = add<ui::PlayButton>(ui::PlayButton::Look::Outline);
     next_ = add<Button>(ButtonKind::Icon, L"", "next");
     repeat_ = add<Button>(ButtonKind::Icon, L"", "repeat");
+    dislike_ = add<Button>(ButtonKind::Icon, L"", "minus");
+    dislike_->setTooltip(tr(L"Bu şarkıyı engelle"));
+    dislike_->onClick = archivesync::toggleDislike;
     heart_ = add<Button>(ButtonKind::Icon, L"", "heart");
     lyrics_ = add<Button>(ButtonKind::Icon, L"", "lyrics");
     queue_ = add<Button>(ButtonKind::Icon, L"", "queue");
@@ -1117,6 +1121,7 @@ void PlayerBar::openQualityMenu() {
 void PlayerBar::setNowPlayingMode(bool on) {
     nowPlaying_ = on;
     heart_->setVisible(!on);
+    dislike_->setVisible(!on);
     expand_->setIcon(on ? "collapse" : "expand");
     lyrics_->setActive(on);
     requestLayout();
@@ -1158,6 +1163,9 @@ void PlayerBar::sync() {
     const bool liked = t && (live_ ? radio::store().isFavorite(radio::uuidOf(t->id)) : ctx().library.isLiked(t->id));
     heart_->setIcon(liked ? "heart-filled" : "heart");
     heart_->setActive(liked);
+    const bool blocked = t && blacklist::trackMatches(*t);
+    dislike_->setActive(blocked);
+    dislike_->setTooltip(blocked ? tr(L"Engeli kaldır") : tr(L"Bu şarkıyı engelle"));
     // Liked / unliked while it plays (the heart, a row's heart, Ctrl+L, a menu, the phone): the feedback. Another song
     // just shows its own state.
     if (const std::string id = t ? t->id : std::string(); !id.empty() && id == likedId_ && liked != likedWas_) heart_->pulse();
@@ -1373,7 +1381,7 @@ void PlayerBar::layout() {
     // Left: art + title/artist + heart.
     artRect_ = {20, cy - 28, 56, 56};
     const float textX = artRect_.right() + 14;
-    const float maxW = std::max(60.f, std::min(320.f, colX - textX - 48));
+    const float maxW = std::max(60.f, std::min(320.f, colX - textX - 82));
     const float tw = std::min(maxW, std::ceil(title_.measure().w));
     infoRect_ = {textX, cy - 20, std::max(tw, std::ceil(artist_.measure().w)), 40};
     shown_.titleW = tw + 2;
@@ -1384,11 +1392,13 @@ void PlayerBar::layout() {
     heart_->setRect({heartX, cy - 16 - 8, 32, 32});
     // No heart for a track that can't be liked (a radio station, a podcast episode).
     const auto* cur = ctx().player ? ctx().player->current() : nullptr;
+    dislike_->setRect({heartX + 34, cy - 24, 32, 32});
+    dislike_->setVisible(!nowPlaying_ && cur && ctx().library.canLike(cur->id));
     heart_->setVisible(!nowPlaying_ && cur && (radio::isStationId(cur->id) || ctx().library.canLike(cur->id)));
     // Cast to device: while a device plays, its name as a pill after the title (a long name trimmed with "…"; without
     // room the lit cast icon beside the volume says it).
     {
-        const float infoEnd = std::max(heart_->visible() ? heartX + 32 : textX + tw, textX + std::min(maxW, std::ceil(artist_.measure().w)));
+        const float infoEnd = std::max(dislike_->visible() ? heartX + 66 : heart_->visible() ? heartX + 32 : textX + tw, textX + std::min(maxW, std::ceil(artist_.measure().w)));
         const float x = infoEnd + 10;
         const float pillW = std::min({200.f, std::ceil(castLabel_->naturalWidth()), colX - 24 - x});
         const bool pill = cast::active() && !nowPlaying_ && pillW >= 96;
@@ -1402,7 +1412,7 @@ void PlayerBar::layout() {
 void PlayerBar::layoutCompact() {
     const Rect r = rect();
     const float cy = 6 + (kCompactH - 6) * 0.5f;
-    for (Widget* w : std::initializer_list<Widget*>{shuffle_, prev_, repeat_, heart_, lyrics_, queue_, mini_, expand_, sleep_,
+    for (Widget* w : std::initializer_list<Widget*>{shuffle_, prev_, repeat_, heart_, dislike_, lyrics_, queue_, mini_, expand_, sleep_,
                                                    speed_, jam_, jamLabel_, cast_, castLabel_, video_, viz_, knob_})
         if (w) w->setVisible(false);
     seek_->setRect({0, -5, r.w, 12});

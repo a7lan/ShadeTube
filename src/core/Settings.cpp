@@ -183,9 +183,11 @@ void Settings::load() {
     read(j, "videoW", videoW);
     read(j, "videoH", videoH);
     read(j, "audioCacheMb", audioCacheMb);
+    read(j, "audioCacheDir", audioCacheDir);
+    read(j, "audioCacheModel", audioCacheModel);
     read(j, "bpmAnalysis", bpmAnalysis);
     read(j, "keyNotation", keyNotation);
-    audioCacheMb = std::clamp(audioCacheMb, 0, 100 * 1024);
+    audioCacheMb = std::clamp(audioCacheMb, -1, 100 * 1024);
     read(j, "trackColumns", trackColumns);
     read(j, "visualizerMode", visualizerMode);
     read(j, "visualizerLyrics", visualizerLyrics);
@@ -320,6 +322,8 @@ void Settings::save() const {
         {"videoW", videoW},
         {"videoH", videoH},
         {"audioCacheMb", audioCacheMb},
+        {"audioCacheDir", audioCacheDir},
+        {"audioCacheModel", audioCacheModel},
         {"bpmAnalysis", bpmAnalysis},
         {"keyNotation", keyNotation},
         {"trackColumns", trackColumns},

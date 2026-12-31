@@ -23,6 +23,7 @@
 #include "core/Settings.h"
 #include "core/Utf.h"
 #include "player/AudioCache.h"
+#include "app/GenreLookup.h"
 #include "player/Player.h"
 #include "youtube/MatchService.h"
 
@@ -90,6 +91,7 @@ struct Done {
 
 // The on-demand requests (analyseNow).
 struct DemandItem {
+    std::string genre;
     catalog::Track track;
     std::optional<Candidate> cand;  // its file on this PC; else the song cache / a download
 };
@@ -394,7 +396,7 @@ void apply(std::vector<Done> results) {
             continue;
         }
         if (!a.ok) {
-            ST_LOG_INFO("bpm", "not analysed ({}): {}", a.error, toUtf8(std::filesystem::path(d.c.path).filename().wstring()));
+            ST_LOG_INFO("bpm", "not analysed ({}): {}", a.error, toUtf8(d.c.path.substr(d.c.path.find_last_of(L"/\\") + 1)));
             if (cancelled) continue;
             // Kept as "no beat" so a file that can't be decoded isn't tried again until it changes.
         } else {
@@ -402,7 +404,7 @@ void apply(std::vector<Done> results) {
                         a.tempo.bpm, a.tempo.confidence, a.seconds, a.decodeMs, a.analyzeMs,
                         d.keyed && d.music.key.key >= 0 ? audio::key::name(d.music.key.key) : std::string("-"),
                         d.keyed ? d.music.key.confidence : 0.0, d.keyed ? d.music.energy : -1.0,
-                        toUtf8(std::filesystem::path(d.c.path).filename().wstring()));
+                        toUtf8(d.c.path.substr(d.c.path.find_last_of(L"/\\") + 1)));
         }
         Entry e{static_cast<float>(a.tempo.bpm), Source::Analysis, static_cast<float>(a.tempo.confidence), now, d.c.stamp,
                 d.c.ids, d.key};
@@ -485,7 +487,8 @@ DemandOut demandJob(DemandItem item, bool fetch, player::AudioCache* cache, yout
                     return o;
                 }
                 const std::string profile = player::AudioCache::profile(webm, low);
-                const auto song = player::AudioCache::songFor(r, profile, t.id);
+                auto song = player::AudioCache::songFor(r, profile, t.id);
+                if (song) song->tags = player::SongTags{t.name, t.artistLine(), t.album.name, item.genre};
                 const bool keep = cache && cache->loaded() && cache->limit() > 0 && song;
                 bool stored = false;
                 audio::ProgressiveBuffer buf(r.stream.url, L"", r.stream.contentLength, nullptr);
@@ -573,6 +576,7 @@ void pumpDemand() {
         if (d.fetch && now < d.nextFetchAt) return;
     }
     DemandItem item = std::move(next);
+    if (const auto genres = genrelookup::ofTrack(item.track); !genres.empty()) item.genre = genres.front();
     d.queue.pop_front();
     d.running = true;
     const bool webm = audio::AudioEngine::supportsWebm() && Settings::get().quality != AudioQuality::Normal;

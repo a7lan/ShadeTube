@@ -1,4 +1,8 @@
 #include "app/App.h"
+#include "app/ArchiveSync.h"
+#include "app/GenreLookup.h"
+#include "app/CacheModel.h"
+#include "audio/FileIo.h"
 #include "app/MaxCheck.h"
 #include "app/MaxTracks.h"
 
@@ -183,11 +187,21 @@ App::App(LaunchOptions options) : options_(std::move(options)) {
     matcher_ = std::make_unique<youtube::MatchService>(YoutubeExplode::YoutubeClient(yto));
     matcher_->setPremium(premium_);
     // Song cache: read on a worker right away (a play before that loads it on its own worker).
-    audioCache_ = std::make_unique<player::AudioCache>(paths::cacheDir() / L"audio");
-    audioCache_->setLimit(int64_t{Settings::get().audioCacheMb} << 20);
+    const auto& storage = Settings::get();
+    const auto folder = audio::plat::fsPath(toWide(storage.audioCacheDir));
+    const auto defaultFolder = paths::cacheDir() / L"audio";
+    const bool custom = folder.is_absolute() && folder.lexically_normal() != defaultFolder.lexically_normal();
+    audioCache_ = std::make_unique<player::AudioCache>(custom ? folder : defaultFolder, custom);
+    audioCache_->setLimitMb(storage.audioCacheMb);
+    if (!storage.audioCacheModel.empty())
+        audioCache_->enrich = [model = storage.audioCacheModel](player::SongTags& tags) { cachemodel::fill(model, tags); };
     background(Priority::Low, [cache = audioCache_.get()] { cache->load(); });
     player_ = std::make_unique<player::Player>(*matcher_);
     player_->setCache(audioCache_.get());
+    player_->cacheGenre = [](const catalog::Track& track) {
+        const auto genres = genrelookup::ofTrack(track);
+        return genres.empty() ? std::string{} : genres.front();
+    };
     // YouTube Music (the open catalog's other choice) talks through the same YouTube session as playback.
     ytm::setClient(matcher_->client());
     source::applyOpenCatalog();
@@ -798,6 +812,7 @@ void App::showShell() {
     });
     if (player_) wirePlayer();
     initFeatures();
+    archivesync::init(life_.ref());
     ui::startScrollDemo(*window_);   // dev: SHADETUBE_SCROLL_DEMO (docs/DEVELOPMENT.md 5.4)
     commands::initSystemFeatures();   // key bindings cleanup + the "Windows ile başlat" Run value
     // Lyrics are timed to the song: the parts of a music video SponsorBlock skips (intro skits, sponsor spots) aren't

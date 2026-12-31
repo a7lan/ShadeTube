@@ -53,7 +53,7 @@ public:
     bool isLiked(const std::string& trackId) const;
     // Every song but a radio station or a podcast episode can be hearted.
     bool canLike(const std::string& trackId) const;
-    void setLiked(const catalog::Track& t, bool liked);
+    void setLiked(const catalog::Track& t, bool liked, bool fromArchive = false);
     void toggleLiked(const catalog::Track& t) { setLiked(t, !isLiked(t.id)); }
     // Likes several songs at once (drag and drop onto Liked Songs): one write, no toast. Songs that can't be liked
     // or are liked already are passed over. Returns how many were newly liked.

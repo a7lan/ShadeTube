@@ -90,7 +90,7 @@ private:
 
         CURL* h = curl.get();
         curl_easy_setopt(h, CURLOPT_URL, request.url.c_str());
-        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, options_.followRedirects ? 1L : 0L);
         curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
         curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");  // all supported encodings, auto-decompress
         curl_easy_setopt(h, CURLOPT_HTTPHEADER, headerList.get());

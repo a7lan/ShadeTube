@@ -3,7 +3,7 @@
 // from the file, without the network (also offline). See docs/DEVELOPMENT.md "Song cache".
 //
 //   - What: a YouTube (or backup-server) stream that arrived completely while it played, byte for byte as it came
-//     (audio::StreamSource::onComplete), as "<videoId>-<itag>.m4a|.webm". The entry keeps what playing it needs
+//     (audio::StreamSource::onComplete), under genre/artist/album, with video id and itag. The entry keeps what playing it needs
 //     without resolving anything: the format, YouTube's loudness of the stream, the match (title, channel, duration,
 //     score), the catalog tracks it played for and the SponsorBlock segments of the video (an opaque JSON the app
 //     writes). Podcasts, radio, local files and downloads never come here (they live on disk already); SoundCloud
@@ -14,8 +14,7 @@
 //     the offline fallback (any format the engine can decode).
 //   - Safety: a file is written as "<name>.part", flushed and renamed; a partial download is never served. Every entry
 //     carries the length and a sampled FNV-1a hash (head, tail and 16 blocks across the file), checked whenever it is
-//     looked up: a file that no longer matches is dropped. load() drops entries whose file is gone and files no entry
-//     knows (".part" leftovers of a crash).
+//     looked up: a file that no longer matches is dropped. load() drops entries whose file is gone and leaves unrelated files alone in custom folders.
 //   - Size: least recently used entries go first to keep the files under the limit (Settings::audioCacheMb, 0 = off)
 //     and to leave at least kMinFreeBytes free on the volume (a nearly full disk shrinks the cache). One stream may
 //     take at most a quarter of the limit.
@@ -39,8 +38,13 @@
 
 namespace st::player {
 
+struct SongTags {
+    std::string title, artist, album, genre;
+};
+
 struct CachedSong {
-    std::string key;                       // "<videoId>-<itag>" (the file's stem)
+    std::optional<SongTags> tags;   // input for new writes, the index keeps the resulting relative path
+    std::string key;                       // "<videoId>-<itag>"
     std::string videoId;
     int itag = 0;
     std::vector<std::string> profiles;     // stream choices that picked this format
@@ -63,7 +67,11 @@ class AudioCache {
 public:
     static constexpr int64_t kMinFreeBytes = 1ll << 30;   // never fill the volume past this much free space
 
-    explicit AudioCache(std::filesystem::path dir);
+    explicit AudioCache(std::filesystem::path dir, bool custom = false);
+    static constexpr int64_t kForever = INT64_MAX;
+    void setLimitMb(int mb) { setLimit(mb == -1 ? kForever : int64_t{mb} * 1048576); }
+    // Configured before load. Runs only for new songs on the writer thread.
+    std::function<void(SongTags&)> enrich;
     ~AudioCache();
     AudioCache(const AudioCache&) = delete;
     AudioCache& operator=(const AudioCache&) = delete;
@@ -104,6 +112,8 @@ public:
 
     void remove(const std::string& key);
     void removeVideo(const std::string& videoId);   // a downloaded song: its streams go (never kept twice)
+    void setBlocked(std::unordered_set<std::string> ids);
+    void purgeBlocked();
     void clear();
     void trim();     // evicts down to the limit and the free-space floor
     void flush();    // writes the index if it changed (UI-thread changes only mark it)
@@ -140,9 +150,10 @@ private:
     std::wstring pathOf(const CachedSong& song) const;
     int64_t freeSpace() const;
     int64_t nextUseLocked();
-    static void deleteFiles(const std::vector<std::wstring>& files);
+    void deleteFiles(const std::vector<std::wstring>& files);
 
     const std::filesystem::path dir_;
+    const bool custom_;
     std::atomic<int64_t> limit_{0};
     std::atomic<bool> loaded_{false};
     std::atomic<bool> dirty_{false};
@@ -154,6 +165,8 @@ private:
     int64_t bytes_ = 0;
     int64_t lastUse_ = 0;
     uint64_t generation_ = 0;                     // clear() bumps it: a store that began before is dropped
+    std::unordered_set<std::string> blocked_;
+    bool blockedLocked(const CachedSong& song) const;
     std::unordered_set<std::string> writing_;     // keys being written now
     std::vector<std::pair<std::string, std::pair<std::string, std::string>>> pendingSponsor_;   // videoId -> (key, json)
     std::function<int64_t()> freeProbe_;

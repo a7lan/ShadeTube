@@ -1,4 +1,6 @@
 #include "app/NowPlaying.h"
+#include "app/ArchiveSync.h"
+#include "app/Blacklist.h"
 #include "app/AudiobookUi.h"
 #include "app/Bpm.h"
 #include "app/Casting.h"
@@ -226,6 +228,9 @@ NowPlayingView::NowPlayingView()
     // ---- controls (the player bar's, in the same order for the keyboard) ----
     // Tab order follows the reading order: the heart beside the title, "Yanlış eşleşme?" under it, then the seek row, the
     // transport and the utilities.
+    dislike_ = add<Button>(ButtonKind::Icon, L"", "minus");
+    dislike_->setTooltip(tr(L"Bu şarkıyı engelle"));
+    dislike_->onClick = archivesync::toggleDislike;
     heart_ = add<Button>(ButtonKind::Icon, L"", "heart");
     heart_->setTooltip(commands::keyTip(tr(L"Beğen"), "like"));
     heart_->setHeart("heart", "heart-filled");   // the like feedback (ui::HeartPop), as in the player bar
@@ -602,12 +607,16 @@ void NowPlayingView::syncControls() {
     const bool liked = t && (live ? radio::store().isFavorite(radio::uuidOf(t->id)) : ctx().library.isLiked(t->id));
     heart_->setIcon(liked ? "heart-filled" : "heart");
     heart_->setActive(liked);
+    const bool blocked = t && blacklist::trackMatches(*t);
+    dislike_->setActive(blocked);
+    dislike_->setTooltip(blocked ? tr(L"Engeli kaldır") : tr(L"Bu şarkıyı engelle"));
     // Liked / unliked while it plays (this heart, the shortcut, a menu, the phone): the feedback; another song just
     // shows its own state.
     if (const std::string id = t ? t->id : std::string(); !id.empty() && id == likedId_ && liked != likedWas_) heart_->pulse();
     likedId_ = t ? t->id : std::string();
     likedWas_ = liked;
     heart_->setTooltip(!live ? commands::keyTip(tr(L"Beğen"), "like") : liked ? std::wstring(tr(L"Favorilerden kaldır")) : std::wstring(tr(L"Favorilere ekle")));
+    dislike_->setVisible(t && ctx().library.canLike(t->id));
     heart_->setVisible(t && (live || ctx().library.canLike(t->id)));
     {
         const float sp = p ? p->speed() : 1.f;
@@ -796,7 +805,7 @@ void NowPlayingView::layout() {
             titleSize_ = std::round(std::clamp(cover * 0.078f, 28.f, 42.f));
             title_.setStyle(type::displayS.withSize(titleSize_));
             sub_.setStyle(subStyle(titleSize_));
-            th = std::ceil(title_.measure(blockW - 44).h);
+            th = std::ceil(title_.measure(blockW - 84).h);
             fixed = kTitleGap + th + kSubGap + kSubH + kMetaGap + kMetaH + kSeekGap + kSeekH + kTransGap + playSize + kUtilGap + kUtilH;
             cover = std::floor(std::clamp(h - padTop - padBottom - fixed, 140.f, leftW));
             blockW = std::clamp(cover, 340.f, leftW);
@@ -806,7 +815,8 @@ void NowPlayingView::layout() {
         artRect_ = {blockX + std::round((blockW - cover) * 0.5f), top, cover, cover};
         infoRect_ = {blockX, artRect_.bottom(), blockW, fixed};
         y = artRect_.bottom() + kTitleGap;
-        titleRect_ = {blockX, y, blockW - 44, th};
+        titleRect_ = {blockX, y, blockW - 84, th};
+        dislike_->setRect({blockX + blockW - 76, y + std::round((std::min(th, titleSize_ * 1.05f) - 36) * 0.5f), 36, 36});
         heart_->setRect({blockX + blockW - 36, y + std::round((std::min(th, titleSize_ * 1.05f) - 36) * 0.5f), 36, 36});
         y += th + kSubGap;
         subRect_ = {blockX, y, blockW, kSubH};
@@ -831,9 +841,10 @@ void NowPlayingView::layout() {
         titleSize_ = std::round(std::clamp(w * 0.03f, 22.f, 28.f));
         title_.setStyle(type::displayS.withSize(titleSize_));
         sub_.setStyle(subStyle(titleSize_));
-        const float th = std::ceil(title_.measure(iw - 44).h);
+        const float th = std::ceil(title_.measure(iw - 84).h);
         y = padTop;
-        titleRect_ = {ix, y, iw - 44, th};
+        titleRect_ = {ix, y, iw - 84, th};
+        dislike_->setRect({ix + iw - 76, y + std::round((std::min(th, titleSize_ * 1.05f) - 36) * 0.5f), 36, 36});
         heart_->setRect({ix + iw - 36, y + std::round((std::min(th, titleSize_ * 1.05f) - 36) * 0.5f), 36, 36});
         y += th + kSubGap - 2;
         subRect_ = {ix, y, iw, kSubH - 4};

@@ -1,6 +1,7 @@
 #include "player/AudioCache.h"
 
 #include "core/Log.h"
+#include "audio/FileIo.h"
 #include "core/Utf.h"
 
 #ifdef _WIN32
@@ -54,7 +55,74 @@ const char* extensionFor(const std::string& mime) {
     if (mime == "audio/mp4") return ".m4a";
     if (mime == "audio/webm") return ".webm";
     if (mime == "audio/mpeg") return ".mp3";
+    if (mime == "audio/flac") return ".flac";
+    if (mime == "audio/ogg") return ".ogg";
     return ".bin";
+}
+
+
+std::wstring widePath(const fs::path& path) {
+#ifdef _WIN32
+    return path.native();
+#else
+    return toWide(path.native());
+#endif
+}
+
+std::string component(std::string value, const char* fallback) {
+    for (char& c : value)
+        if (static_cast<unsigned char>(c) < 32 || std::strchr("\\/:*?\"<>|", c)) c = '_';
+    value.erase(0, value.find_first_not_of(" ."));
+    if (value.size() > 96) {
+        size_t end = 96;
+        while ((static_cast<unsigned char>(value[end]) & 0xc0) == 0x80) --end;
+        value.resize(end);
+    }
+    value.erase(value.find_last_not_of(" .") + 1);
+    if (value.empty()) return fallback;
+    auto stem = value.substr(0, value.find('.'));
+    for (char& c : stem) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+        (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.back() >= '0' && stem.back() <= '9'))
+        value.insert(0, "_");
+    return value;
+}
+
+std::string organizedFile(const CachedSong& song, const SongTags& t) {
+    return component(t.genre, "Unknown Genre") + "/" +
+           component(t.artist.empty() ? song.match.channel : t.artist, "Unknown Artist") + "/" +
+           component(t.album, "Unknown Album") + "/" +
+           component(t.title.empty() ? song.match.title : t.title, "Unknown Title") +
+           " [" + song.key + "]" + extensionFor(song.mimeType);
+}
+
+// Accept legacy flat entries, or exactly three safe directories and a file bearing this stream's key.
+bool validFile(const CachedSong& song) {
+    const auto& file = song.file;
+    if (file == song.key + extensionFor(song.mimeType)) return true;
+    const auto suffix = " [" + song.key + "]" + extensionFor(song.mimeType);
+    if (!file.ends_with(suffix)) return false;
+    size_t start = 0;
+    for (int i = 0; i < 4; ++i) {
+        size_t end = i == 3 ? file.size() - suffix.size() : file.find('/', start);
+        if (end == std::string::npos || end <= start) return false;
+        auto part = file.substr(start, end - start);
+        if (component(part, "") != part) return false;
+        start = end + 1;
+    }
+    return true;
+}
+
+// Check each directory before descending. A link inside the library must never redirect writes or cleanup.
+bool safeParents(const fs::path& root, const fs::path& relative, bool create) {
+    std::error_code ec;
+    fs::path dir = root;
+    for (const auto& name : relative.parent_path()) {
+        dir /= name;
+        if (create) fs::create_directory(dir, ec);
+        if (ec || !fs::is_directory(fs::symlink_status(dir, ec))) return false;
+    }
+    return true;
 }
 
 struct Fnv {
@@ -208,11 +276,11 @@ unsigned long lastError() { return static_cast<unsigned long>(errno); }
 bool replaceFile(const fs::path& from, const fs::path& to) { return ::rename(from.c_str(), to.c_str()) == 0; }
 
 bool removeFile(const std::wstring& path) {
-    const fs::path p(path);
+    const fs::path p(toUtf8(path));
     return ::unlink(p.c_str()) == 0 || errno == ENOENT;
 }
 
-File openForRead(const std::wstring& path) { return File(::open(fs::path(path).c_str(), O_RDONLY | O_CLOEXEC)); }
+File openForRead(const std::wstring& path) { return File(::open(toUtf8(path).c_str(), O_RDONLY | O_CLOEXEC)); }
 
 bool sizeOf(const File& f, int64_t& size) {
     struct stat st {};
@@ -274,7 +342,7 @@ std::optional<CachedSong> fromJson(const json& j) {
         s.sponsorJson = j.value("sj", "");
         // Only what a store could have written: the file name follows from the key, nothing else is trusted.
         if (!validVideoId(s.videoId) || s.itag <= 0 || s.key != std::format("{}-{}", s.videoId, s.itag) ||
-            s.file != s.key + extensionFor(s.mimeType) || s.length < kMinStream)
+            !validFile(s) || s.length < kMinStream)
             return std::nullopt;
         return s;
     } catch (const std::exception&) {
@@ -303,7 +371,7 @@ youtube::StreamInfo CachedSong::stream() const {
     return s;
 }
 
-AudioCache::AudioCache(fs::path dir) : dir_(std::move(dir)) {}
+AudioCache::AudioCache(fs::path dir, bool custom) : dir_(std::move(dir)), custom_(custom) {}
 
 AudioCache::~AudioCache() {
     try {
@@ -355,7 +423,7 @@ int64_t AudioCache::nextUseLocked() {
     return lastUse_;
 }
 
-std::wstring AudioCache::pathOf(const CachedSong& song) const { return (dir_ / toWide(song.file)).wstring(); }
+std::wstring AudioCache::pathOf(const CachedSong& song) const { return widePath(dir_ / audio::plat::fsPath(toWide(song.file))); }
 
 CachedSong* AudioCache::findLocked(const std::string& key) {
     for (auto& e : entries_)
@@ -373,6 +441,7 @@ void AudioCache::eraseLocked(size_t index, std::vector<std::wstring>& doomed) {
 bool AudioCache::makeRoomLocked(int64_t need, const std::string& keep, int64_t freeBytes, std::vector<std::wstring>& doomed) {
     // Evicting a file gives its bytes back to the volume, so the volume's share stays what it is now.
     int64_t budget = limit_.load();
+    if (budget == kForever) return freeBytes < 0 || freeBytes - kMinFreeBytes >= need;
     if (freeBytes >= 0) budget = std::min(budget, bytes_ + freeBytes - kMinFreeBytes);
     while (bytes_ + need > budget) {
         size_t oldest = entries_.size();
@@ -388,8 +457,11 @@ bool AudioCache::makeRoomLocked(int64_t need, const std::string& keep, int64_t f
 
 void AudioCache::deleteFiles(const std::vector<std::wstring>& files) {
     // A file the engine still plays is mapped with FILE_SHARE_DELETE: it goes once the track closes (Linux: always).
-    for (const auto& f : files)
+    for (const auto& f : files) {
+        const auto relative = audio::plat::fsPath(f).lexically_relative(dir_);
+        if (relative.empty() || *relative.begin() == ".." || !safeParents(dir_, relative, false)) continue;
         if (!removeFile(f)) ST_LOG_WARN("songcache", "could not delete {} ({})", toUtf8(f), lastError());
+    }
 }
 
 // ---- index -------------------------------------------------------------------------------------------------
@@ -402,7 +474,7 @@ void AudioCache::load() {
     std::vector<CachedSong> kept;
     int dropped = 0;
     {
-        std::ifstream f(dir_ / kIndexFile, std::ios::binary);
+        std::ifstream f(dir_ / (custom_ ? L".shadetube-index.json" : kIndexFile), std::ios::binary);
         const json j = f ? json::parse(f, nullptr, false) : json();
         if (j.is_object() && j.value("v", 0) == 1)
             for (const auto& e : j.value("songs", json::array())) {
@@ -412,7 +484,12 @@ void AudioCache::load() {
                     continue;
                 }
                 // The file must still be there with its length (the hash is checked when it is played).
-                const auto size = fs::file_size(dir_ / toWide(s->file), ec);
+                const auto relative = audio::plat::fsPath(toWide(s->file));
+                if (!safeParents(dir_, relative, false) || !fs::is_regular_file(fs::symlink_status(dir_ / relative, ec))) {
+                    ++dropped;
+                    continue;
+                }
+                const auto size = fs::file_size(dir_ / relative, ec);
                 if (ec || static_cast<int64_t>(size) != s->length) {
                     ++dropped;
                     continue;
@@ -424,11 +501,14 @@ void AudioCache::load() {
     }
     // Files no entry knows: ".part" leftovers of an interrupted write, files of dropped entries.
     std::vector<std::wstring> orphans;
-    for (const auto& de : fs::directory_iterator(dir_, ec)) {
-        const std::wstring name = de.path().filename().wstring();
-        if (name == kIndexFile) continue;
-        if (!std::any_of(kept.begin(), kept.end(), [&](const CachedSong& k) { return toWide(k.file) == name; }))
-            orphans.push_back(de.path().wstring());
+    if (!custom_) {
+        for (const auto& de : fs::directory_iterator(dir_, ec)) {
+            if (!de.is_regular_file(ec)) continue;
+            const std::wstring name = widePath(de.path().filename());
+            if (name == kIndexFile) continue;
+            if (!std::any_of(kept.begin(), kept.end(), [&](const CachedSong& k) { return toWide(k.file) == name; }))
+                orphans.push_back(widePath(de.path()));
+        }
     }
     deleteFiles(orphans);
     {
@@ -444,7 +524,7 @@ void AudioCache::load() {
                     e.sponsorJson = sb.second;
                 }
         }
-        ST_LOG_INFO("songcache", "{} song(s), {} MB in {}{}", entries_.size(), bytes_ >> 20, toUtf8(dir_.wstring()),
+        ST_LOG_INFO("songcache", "{} song(s), {} MB in {}{}", entries_.size(), bytes_ >> 20, toUtf8(widePath(dir_)),
                     dropped + orphans.size() > 0 ? std::format(" ({} entries / {} files dropped)", dropped, orphans.size()) : std::string{});
     }
     loaded_.store(true);
@@ -462,9 +542,14 @@ void AudioCache::flush() {
         for (const auto& e : entries_) songs.push_back(toJson(e));
     }
     const json j{{"v", 1}, {"songs", std::move(songs)}};
-    const fs::path path = dir_ / kIndexFile;
+    const fs::path path = dir_ / (custom_ ? L".shadetube-index.json" : kIndexFile);
     fs::path tmp = path;
     tmp += L".tmp";
+    std::error_code ec;
+    if (custom_ && fs::is_symlink(fs::symlink_status(tmp, ec))) {
+        dirty_.store(true);
+        return;
+    }
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         f << j.dump();
@@ -484,6 +569,7 @@ void AudioCache::flush() {
 std::optional<AudioCache::Hit> AudioCache::verify(const CachedSong& song, const std::string& profileToAdd, const std::string& trackId) {
     const std::wstring path = pathOf(song);
     std::string problem;
+    if (!safeParents(dir_, audio::plat::fsPath(toWide(song.file)), false)) return std::nullopt;
     {
         File f = openForRead(path);
         int64_t size = 0;
@@ -589,7 +675,7 @@ bool AudioCache::store(CachedSong song, const uint8_t* data, int64_t length) {
     uint64_t generation = 0;
     {
         std::lock_guard lock(mutex_);
-        if (writing_.contains(song.key)) return false;
+        if (blockedLocked(song) || writing_.contains(song.key)) return false;
         if (auto* e = findLocked(song.key)) {   // stored already (the same song played twice): remember who asked
             for (const auto& p : song.profiles)
                 if (std::find(e->profiles.begin(), e->profiles.end(), p) == e->profiles.end()) e->profiles.push_back(p);
@@ -631,12 +717,22 @@ bool AudioCache::store(CachedSong song, const uint8_t* data, int64_t length) {
         ST_LOG_WARN("songcache", "{} not stored: the buffer could not be read", song.key);
         return false;
     }
-    const fs::path part = dir_ / toWide(song.key + ".part");
-    const fs::path target = dir_ / toWide(song.file);
+    if (song.tags) {
+        if (song.tags->title.empty()) song.tags->title = song.match.title;
+        if (enrich) enrich(*song.tags);
+        song.file = organizedFile(song, *song.tags);
+        song.tags.reset();
+    }
+    const auto relative = audio::plat::fsPath(toWide(song.file));
+    if (!safeParents(dir_, relative, true)) return false;
+    const fs::path target = dir_ / relative;
+    const fs::path part = dir_ / (song.key + ".part");
+    std::error_code ec;
+    if (custom_ && (fs::exists(fs::symlink_status(target, ec)) || fs::exists(fs::symlink_status(part, ec)))) return false;
     std::string error;
     if (!writeAll(part, data, length, error) || !replaceFile(part, target)) {
         if (error.empty()) error = std::format("rename failed ({})", lastError());
-        removeFile(part.wstring());
+        removeFile(widePath(part));
         ST_LOG_WARN("songcache", "{} not stored: {}", song.key, error);
         return false;
     }
@@ -647,8 +743,8 @@ bool AudioCache::store(CachedSong song, const uint8_t* data, int64_t length) {
     {
         const int64_t free = freeSpace();
         std::lock_guard lock(mutex_);
-        if (generation != generation_ || limit_.load() <= 0) {
-            doomed.push_back(target.wstring());   // cleared / turned off while it was written
+        if (generation != generation_ || limit_.load() <= 0 || blockedLocked(song)) {
+            doomed.push_back(widePath(target));   // cleared / turned off while it was written
         } else {
             if (song.sponsorKey.empty())
                 for (const auto& [video, sb] : pendingSponsor_)
@@ -701,6 +797,28 @@ void AudioCache::removeVideo(const std::string& videoId) {
     ST_LOG_INFO("songcache", "{}: {} stream(s) dropped (downloaded)", videoId, doomed.size());
     deleteFiles(doomed);
     flush();
+}
+
+bool AudioCache::blockedLocked(const CachedSong& song) const {
+    return blocked_.contains("yt:" + song.videoId) ||
+           std::any_of(song.trackIds.begin(), song.trackIds.end(), [&](const auto& id) { return blocked_.contains(id); });
+}
+
+void AudioCache::setBlocked(std::unordered_set<std::string> ids) {
+    std::lock_guard lock(mutex_);
+    blocked_ = std::move(ids);
+}
+
+void AudioCache::purgeBlocked() {
+    load();
+    std::vector<std::wstring> doomed;
+    {
+        std::lock_guard lock(mutex_);
+        for (size_t i = entries_.size(); i-- > 0;)
+            if (blockedLocked(entries_[i])) eraseLocked(i, doomed);
+    }
+    deleteFiles(doomed);
+    if (!doomed.empty()) flush();
 }
 
 void AudioCache::clear() {

@@ -73,6 +73,7 @@ target_sources(ShadeTube PRIVATE
     AudiobooksPage.cpp AudiobookUi.h   # Sesli kitaplar: the pages, the book cover, the wiring
     AutoEq.cpp AutoEq.h
     AppContext.cpp AppContext.h
+    ArchiveSync.cpp ArchiveSync.h
     CatalogJson.cpp CatalogJson.h
     Blacklist.cpp Blacklist.h
     Bpm.cpp Bpm.h

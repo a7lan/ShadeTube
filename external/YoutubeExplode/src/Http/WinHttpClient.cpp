@@ -144,7 +144,9 @@ private:
 
         // Cookies are managed by the library itself.
         DWORD disable = WINHTTP_DISABLE_COOKIES;
-        WinHttpSetOption(req.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable);
+        if (!options_.followRedirects) disable |= WINHTTP_DISABLE_REDIRECTS;
+        if (!WinHttpSetOption(req.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof disable) && !options_.followRedirects)
+            throwLastError("WinHttpSetOption", request.url);
 
         std::wstring headerBlock;
         for (const auto& [name, value] : request.headers)

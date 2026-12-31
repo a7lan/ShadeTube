@@ -254,6 +254,10 @@ ProgressiveBuffer::Fetch ProgressiveBuffer::fetch(HttpState& http, int64_t start
     curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, errorBuffer);
     curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 64L * 1024);
     curl_slist* headers = nullptr;
+    if (!archiveBearer_.empty()) {
+        curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L);
+        headers = curl_slist_append(headers, ("Authorization: Bearer " + archiveBearer_).c_str());
+    }
     if (!useParam) {
         const int64_t last = probe ? start + kChunk - 1 : end - 1;
         headers = curl_slist_append(headers, std::format("Range: bytes={}-{}", start, last).c_str());

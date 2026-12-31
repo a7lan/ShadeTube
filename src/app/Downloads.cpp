@@ -383,8 +383,8 @@ void DownloadManager::startNext() {
                     if (!sponsorKey.empty() && !cancel->load())
                         if (auto json = sponsorJson(o.videoId, sponsorKey, cache)) o.sponsorJson = std::move(*json);
                     if (lyr) writeLyricsSidecar(target, *lyr, track);
-                    // The download plays from now on (Player::localFileFor): the song is never kept twice.
-                    if (cache) cache->removeVideo(resolved.match.videoId);
+                    // The download plays from now on (Player::localFileFor): keep a second copy only in permanent storage.
+                    if (cache && cache->limit() != player::AudioCache::kForever) cache->removeVideo(resolved.match.videoId);
                 }
             } catch (const std::exception& e) {
                 o.status = audio::DownloadStatus::NetworkError;

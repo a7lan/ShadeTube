@@ -9,6 +9,7 @@
 #include "core/SafeFile.h"
 #include "core/Utf.h"
 #include "player/AudioCache.h"
+#include "player/Archive.h"
 
 #include <YoutubeExplode/Exceptions.hpp>
 
@@ -773,7 +774,7 @@ namespace {
 double maxBoostDb() { return Settings::get().loudnessTarget >= -12 ? 8.0 : 4.0; }
 } // namespace
 
-audio::StreamSource Player::sourceFor(const Resolution& res, uint64_t tag, int64_t durationHint, bool keep) const {
+audio::StreamSource Player::sourceFor(const Resolution& res, uint64_t tag, const Track& track, bool keep) const {
     const youtube::Resolved& r = res.r;
     audio::StreamSource s;
     if (!res.cachePath.empty()) {
@@ -782,14 +783,20 @@ audio::StreamSource Player::sourceFor(const Resolution& res, uint64_t tag, int64
         s.url = r.stream.url;
         s.contentLength = r.stream.contentLength;
         // The whole stream arrived: the song cache keeps it (on the download thread; the playing buffer is untouched).
-        if (keep && cache_)
-            if (auto song = AudioCache::songFor(r, res.profile, res.trackId))
+        s.archiveBearer = res.archiveBearer;
+        if (keep && cache_ && (!cacheBlocked || !cacheBlocked(track))) {
+            auto cached = r;
+            if (res.archiveId && cached.match.videoId.empty()) cached.match.videoId = "archive_" + std::to_string(res.archiveId);
+            if (auto song = AudioCache::songFor(cached, res.profile, res.trackId)) {
+                song->tags = SongTags{track.name, track.artistLine(), track.album.name, cacheGenre ? cacheGenre(track) : ""};
                 s.onComplete = [cache = cache_, song = std::move(*song)](const uint8_t* data, int64_t length) {
                     cache->store(song, data, length);
                 };
+            }
+        }
     }
     s.mimeType = r.stream.mimeType;
-    s.durationMsHint = durationHint;
+    s.durationMsHint = track.durationMs;
     s.tag = tag;
     const auto& st = Settings::get();
     if (st.normalizeVolume && r.stream.loudnessDb)
@@ -928,6 +935,33 @@ Player::Resolution Player::resolveSong(youtube::MatchService& matcher, AudioCach
             // (MatchService::preferPremium) is resolved instead.
             if (youtube::isPremiumItag(hit->song.itag) || !matcher.premiumSearchDue(*known)) return fromCache(*hit, *known);
         }
+    if (!refresh && archive::connected()) {
+        const auto video = known ? known->videoId : std::string{};
+        if (cache) {
+            if (auto hit = cache->findAny(video, track.id, canWebm); hit && (video.empty() || video == hit->song.videoId)) {
+                auto match = hit->song.match;
+                if (match.videoId.starts_with("archive_")) match.videoId.clear();
+                return fromCache(*hit, std::move(match));
+            }
+        }
+        if (auto remote = archive::resolve(track, video, ct)) {
+            if (remote->disliked) throw std::runtime_error("track blocked by archive");
+            if (canWebm || remote->mime != "audio/webm") {
+                if (known) res.r.match = *known;
+                res.r.match.videoId = remote->video.empty() ? video : remote->video;
+                res.r.match.title = track.name;
+                res.r.match.durationSec = track.durationMs / 1000;
+                res.r.stream.source = "archive";
+                res.r.stream.url = std::move(remote->url);
+                res.r.stream.contentLength = remote->bytes;
+                res.r.stream.mimeType = std::move(remote->mime);
+                res.r.stream.itag = 900001; // private cache format, independent of YouTube itags
+                res.archiveId = remote->id;
+                res.archiveBearer = std::move(remote->bearer);
+                return res;
+            }
+        }
+    }
     try {
         res.r = matcher.resolveForPlayback(track, webm, low, refresh, ct);
     } catch (const YoutubeExplode::Exceptions::OperationCanceledException&) {
@@ -1084,7 +1118,7 @@ void Player::startResolve(int orderIndex, int64_t startMs, bool autoplay, bool b
                 ST_LOG_INFO("player", "\"{}\" plays from the song cache ({}, {} KB)", track.name, r->cacheKey, r->r.stream.contentLength >> 10);
             }
             status_ = Status::Buffering;
-            audio::StreamSource s = sourceFor(*r, tag, track.durationMs, true);
+            audio::StreamSource s = sourceFor(*r, tag, track, true);
             s.speed = speedFor(track);
             s.transition = transitionFor(track);
             outOpen(s, track, pendingSeekMs_ >= 0 ? pendingSeekMs_ : startMs, autoplay);   // a seek made meanwhile wins
@@ -1145,7 +1179,7 @@ void Player::maybePrefetch() {
             // The queue may have changed meanwhile: keep it only if the same track still plays next.
             if (upcomingSlot() != nextPos || items_[order_[nextPos]].id != track.id) return;
             Prepared p{tag, nextPos, track.id, r->r};
-            p.source = sourceFor(*r, tag, track.durationMs, true);
+            p.source = sourceFor(*r, tag, track, true);
             p.source.crossfadeMs = crossfadeInto(nextPos);
             p.source.transition = transitionFor(track);
             p.source.speed = speedFor(track);
@@ -1678,7 +1712,7 @@ uint64_t Player::startPreview(const Track& track, int64_t startMs, bool keepMain
             }
             const youtube::Match& m = r->r.match;
             const int64_t duration = m.durationSec > 0 ? m.durationSec * 1000LL : track.durationMs;
-            openPreview(sourceFor(*r, tag, track.durationMs, false), startMs, track, &m, duration);
+            openPreview(sourceFor(*r, tag, track, false), startMs, track, &m, duration);
         });
     return id;
 }

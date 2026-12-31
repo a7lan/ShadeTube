@@ -113,7 +113,7 @@ private:
 
     // ---- widgets --------------------------------------------------------------------------------------------------
     ui::Slider* seek_;
-    ui::Button *shuffle_, *prev_, *next_, *repeat_, *heart_;
+    ui::Button *shuffle_, *prev_, *next_, *repeat_, *heart_, *dislike_;
     ui::PlayButton* play_;
     ui::Button *sleep_, *speed_, *jam_, *jamLabel_, *mini_;
     ui::Button *cast_, *castLabel_;      // cast to device (app/Casting): the picker; the device's name while one plays
